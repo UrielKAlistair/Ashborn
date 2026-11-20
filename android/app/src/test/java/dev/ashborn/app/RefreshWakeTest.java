@@ -2,21 +2,30 @@ package dev.ashborn.app;
 
 import static org.junit.Assert.assertEquals;
 
+import java.util.List;
 import org.junit.Test;
 
-// When the background refresh wakes next, how long its requests may wait, and when it renews its access token
+// When the background refresh wakes next (before each ring), how long its requests may wait, and when it renews its access token
 public class RefreshWakeTest {
     private static final long NOW = 1_800_000_000_000L;
 
+    private static final long MINUTE = 60_000L;
+
     @Test
-    public void wakesFifteenMinutesOn() {
-        assertEquals(NOW + 15 * 60_000L, RefreshWake.nextWake(NOW));
+    public void wakesFifteenMinutesBeforeTheNextRing() {
+        assertEquals(NOW + 45 * MINUTE, RefreshWake.nextWake(NOW, List.of(NOW + 60 * MINUTE, NOW + 120 * MINUTE)));
     }
 
-    // Doze lets an app's allow-while-idle alarms through at most once per nine minutes
+    // A ring too near for a wake before it is passed over for the one after
     @Test
-    public void theWakeIsNoMoreOftenThanDozeAllows() {
-        assertEquals(true, RefreshWake.nextWake(NOW) - NOW >= 9 * 60_000L);
+    public void aRingTooNearIsPassedOver() {
+        assertEquals(NOW + 105 * MINUTE, RefreshWake.nextWake(NOW, List.of(NOW + 10 * MINUTE, NOW + 120 * MINUTE)));
+    }
+
+    @Test
+    public void noWakeWithNoRingAhead() {
+        assertEquals(0, RefreshWake.nextWake(NOW, List.of()));
+        assertEquals(0, RefreshWake.nextWake(NOW, List.of(NOW + 5 * MINUTE)));
     }
 
     // The refresh stays out of a ring's way: going, fired but not yet ringing, or due within a minute

@@ -101,10 +101,12 @@ final class AlarmScheduler {
     }
 
     // Schedules `alarms`, built from rows read at `readAt`, as handed over by `by` ("app" or
-    // "background"), and records when
+    // "background"), records when, and sets the refresh wake for it
     static synchronized void handOver(Context context, List<Alarm> alarms, String by, long readAt) throws JSONException {
         schedule(context, alarms, readAt);
         prefs(context).edit().putLong(HANDED_AT_PREFIX + by, System.currentTimeMillis()).apply();
+        // The wake goes before the first ring of the new schedule
+        RefreshWake.arm(context);
     }
 
     // When `by` last handed the schedule over, in epoch milliseconds; 0 if it never has

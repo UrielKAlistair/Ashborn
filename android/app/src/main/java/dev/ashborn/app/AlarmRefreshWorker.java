@@ -31,12 +31,14 @@ import org.json.JSONObject;
 
 // Refills the phone's alarm clock while the app is closed, so a change made on the desktop or by
 // the agent reaches the alarms: reads the rows the schedule needs from Supabase, computes the next
-// week's alarms (Schedule) and hands them to AlarmScheduler. It runs from an exact wake every 15
-// minutes (RefreshWake), which Doze lets through (though in Doze it reaches the network only with the
-// battery exemption), and from this hourly job, which Doze defers, as a fallback for when exact
-// alarms are refused, and on each push (PushService). It signs in with a session of its own, made by the app
+// week's alarms (Schedule) and hands them to AlarmScheduler. It runs from an exact wake before each
+// ring (RefreshWake), which Doze lets through (though in Doze it reaches the network only with the
+// battery exemption), on each push (PushService), and from this hourly job, which Doze defers, as a
+// fallback for when exact alarms are refused. It signs in with a session of its own, made by the app
 // at sign-in, because Supabase refresh tokens are single-use and sharing the app's would sign the app out.
-// With that session it also registers the phone's push token (push_devices), once per token and session.
+// With that session it also registers the phone's push token (push_devices), once per token and session,
+// and after each refresh writes there the rings the phone holds, which the push function reads to choose
+// a push's priority.
 public class AlarmRefreshWorker extends Worker {
     private static final String NAME = "alarm-refresh";
     private static final String PREFS = "ashborn-refresh";
@@ -55,6 +57,8 @@ public class AlarmRefreshWorker extends Worker {
     // As SCHEDULE_DAYS in src/lib/alarms.ts and RING_LOOKBACK_MS in src/shared/schedule.ts
     private static final int SCHEDULE_DAYS = 7;
     private static final long RING_LOOKBACK_MS = 24 * 60 * 60_000L;
+    // How far ahead the rings the phone reports reach: past the push function's HIGH_HORIZON (12 h)
+    private static final long REPORT_AHEAD_MS = 24 * 60 * 60_000L;
     private static final int TIMEOUT_MS = 15_000;
     // The least a retried renewal is given to answer
     private static final int RETRY_MIN_MS = 1500;
@@ -155,6 +159,7 @@ public class AlarmRefreshWorker extends Worker {
             }
         }
         registerPushToken(prefs, url, key, access, deadline);
+        reportRings(context, prefs, url, key, access, deadline);
         return true;
     }
 
@@ -198,6 +203,22 @@ public class AlarmRefreshWorker extends Worker {
             prefs.edit().putBoolean(PUSH_TOKEN_SENT, true).commit();
         } catch (IOException | JSONException e) {
             Log.e("Ashborn", "Could not register the push token", e);
+        }
+    }
+
+    // Writes the rings the phone now holds over the next REPORT_AHEAD_MS (epoch ms) to its push_devices
+    // row. A failure leaves the old list, which at worst makes a push high that needn't be.
+    private static void reportRings(Context context, SharedPreferences prefs, String url, String key, String access, long deadline) {
+        String token = prefs.getString(PUSH_TOKEN, null);
+        if (token == null || !prefs.getBoolean(PUSH_TOKEN_SENT, false)) return;
+        try {
+            long now = System.currentTimeMillis();
+            JSONArray rings = new JSONArray();
+            for (Alarm alarm : AlarmScheduler.next(context, Integer.MAX_VALUE)) if (alarm.at <= now + REPORT_AHEAD_MS) rings.put(alarm.at);
+            String body = new JSONObject().put("token", token).put("known_rings", rings).put("rings_reported_at", utc(now)).toString();
+            request(url + "/rest/v1/push_devices?on_conflict=token", key, access, body, "resolution=merge-duplicates", deadline);
+        } catch (IOException | JSONException e) {
+            Log.e("Ashborn", "Could not report the phone's rings", e);
         }
     }
 

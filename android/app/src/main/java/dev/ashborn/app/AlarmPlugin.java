@@ -45,8 +45,6 @@ public class AlarmPlugin extends Plugin {
             // When the app's rows were read is not known (a pushed call may not have reached them yet), so
             // they never drop a pushed call; only a background refresh, or the call's own time, does
             AlarmScheduler.handOver(getContext(), alarms, "app", 0);
-            // Restarts the refresh wakes after a force-stop or an update cancelled them
-            RefreshWake.arm(getContext());
             call.resolve();
         } catch (JSONException e) {
             call.reject("Bad alarm list", e);

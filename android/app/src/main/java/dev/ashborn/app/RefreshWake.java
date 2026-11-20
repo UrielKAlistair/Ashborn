@@ -8,18 +8,22 @@ import android.content.Intent;
 import android.os.PowerManager;
 import android.util.Log;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 import org.json.JSONException;
 
-// Wakes the phone every 15 minutes, Doze or not, to run the background alarm refresh, so an alarm set
-// late at night reaches the phone before it is due. The wake is an exact allow-while-idle alarm, not an
-// alarm clock, so Android never shows it as the next alarm. One wake is pending at a time: each run arms
-// the next first, and arming again replaces it. In Doze, a phone not exempt from battery optimisation
+// Wakes the phone LEAD_MS before each ring it holds, Doze or not, to run the background alarm refresh,
+// so a ring deleted or moved later reaches the phone before it would have rung. A ring the phone doesn't
+// hold yet (new, or moved earlier) is the push's to bring (supabase/functions/push, sent high for it).
+// The wake is an exact allow-while-idle alarm, not an alarm clock, so Android never shows it as the next
+// alarm. One wake is pending at a time: each run arms the next first, each new schedule arms it again
+// (AlarmScheduler.handOver), and arming again replaces it; with no ring ahead, none is set. In Doze, a phone not exempt from battery optimisation
 // has no network, so the wake then only arms the next. A change of time zone runs it too (manifest):
 // the phone holds rings as instants, and a wall-clock alarm's instant moves with the zone; the stored
 // rings move only once a refresh gets through (or the app is opened).
 public class RefreshWake extends BroadcastReceiver {
-    static final long INTERVAL_MS = 15 * 60_000L;
+    // As WAKE_LEAD_MS in supabase/functions/push/priority.ts
+    static final long LEAD_MS = 15 * 60_000L;
     // A receiver has about 10 s before Android counts it unresponsive, goAsync included; the refresh
     // gives up before that and the next wake tries again
     private static final long RUN_MS = 9_000;
@@ -29,19 +33,37 @@ public class RefreshWake extends BroadcastReceiver {
     // process ended, and a ring going in it with it
     static final long RING_NEAR_MS = 60_000;
 
-    // Sets the next wake, while the background refresh is connected
+    // Sets the next wake, while the background refresh is connected; cancels it when no ring is ahead
     static void arm(Context context) {
         if (!AlarmRefreshWorker.connected(context)) return;
+        AlarmManager manager = context.getSystemService(AlarmManager.class);
+        long now = System.currentTimeMillis();
+        long wake;
         try {
-            context.getSystemService(AlarmManager.class).setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, nextWake(System.currentTimeMillis()), wakeIntent(context));
+            wake = nextWake(now, ringTimes(AlarmScheduler.next(context, Integer.MAX_VALUE)));
+        } catch (JSONException e) {
+            // An unreadable schedule: a wake soon reads it again
+            wake = now + LEAD_MS;
+        }
+        try {
+            if (wake == 0) manager.cancel(wakeIntent(context));
+            else manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, wake, wakeIntent(context));
         } catch (RuntimeException e) {
             // Exact alarms refused: the hourly job is left
             Log.e("Ashborn", "Could not set the refresh wake", e);
         }
     }
 
-    static long nextWake(long now) {
-        return now + INTERVAL_MS;
+    // LEAD_MS before the first ring (epoch ms, soonest first) whose wake is still ahead; 0 when none is
+    static long nextWake(long now, List<Long> rings) {
+        for (long at : rings) if (at - LEAD_MS > now) return at - LEAD_MS;
+        return 0;
+    }
+
+    static List<Long> ringTimes(List<Alarm> alarms) {
+        List<Long> times = new ArrayList<>();
+        for (Alarm alarm : alarms) times.add(alarm.at);
+        return times;
     }
 
     @Override

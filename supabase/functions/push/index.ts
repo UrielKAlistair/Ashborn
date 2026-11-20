@@ -3,18 +3,26 @@
 // 20261112200000), with the shared secret from Vault.
 //
 //   in:  POST {user_id, table}, header x-push-secret
-//   out: {kind:"refresh", sent_at} to each of the user's devices, normal priority, or high when a ring
-//        is due within RING_HORIZON; plus {kind:"call", id, at, label, sent_at}, high, for each call due
-//        within it, once per call. All FCM data values are strings; times are epoch ms.
+//   out: {kind:"refresh", sent_at} to each of the user's devices, high only when the phone would not
+//        otherwise learn of a ring in time (needsHigh), else normal; plus {kind:"call", id, at, label,
+//        sent_at}, high, for each call due within CALL_HORIZON, once per call. All FCM data values are
+//        strings; times are epoch ms.
 //
 // Secrets: PUSH_SECRET (matches Vault's push_secret), FCM_SERVICE_ACCOUNT (the Firebase service
 // account's JSON key). SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are provided by Supabase.
 //
 //   npx supabase functions deploy push --no-verify-jwt
 import { createClient } from "npm:@supabase/supabase-js@2.118.0";
+import { needsHigh } from "./priority.ts";
 
-// RefreshWake's 15-minute interval plus a margin: a ring further off reaches the phone by its wake
-const RING_HORIZON = "20 minutes";
+// How far ahead a ring the phone doesn't hold makes a push high. Further off, a normal push has that
+// long to get through Doze, and the phone's own wakes before its rings read the schedule again.
+const HIGH_HORIZON = "12 hours";
+// For a phone on a build that doesn't report its rings: it wakes every 15 minutes, so only a ring due
+// within this needs a high push
+const LEGACY_HORIZON = "20 minutes";
+// Calls due within this are pushed, each once
+const CALL_HORIZON = "20 minutes";
 // A normal push waits this long and is dropped if a later one was asked for meanwhile
 const DEBOUNCE_MS = 1500;
 // A call this late no longer rings (the phone sends it straight to missed), so FCM may drop it
@@ -24,6 +32,7 @@ const FCM_SCOPE = "https://www.googleapis.com/auth/firebase.messaging";
 
 type ServiceAccount = { project_id: string; client_email: string; private_key: string };
 type Message = { data: Record<string, string>; high: boolean; ttlMs?: number };
+type Device = { token: string; known_rings: number[] | null };
 
 const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { auth: { persistSession: false } });
 const account: ServiceAccount = JSON.parse(Deno.env.get("FCM_SERVICE_ACCOUNT") ?? "{}");
@@ -38,13 +47,19 @@ Deno.serve(async (request) => {
   const claimed: string[] = [];
   const delivered = new Set<string>();
   try {
-    const messages = await messagesFor(userId, claimed);
+    const calls = await callsFor(userId, claimed);
     // Only a call skips the debounce: a ring due soon is still pushed high, a moment later
     if (claimed.length === 0 && !(await lastAsked(userId))) return Response.json({ sent: 0, debounced: true });
 
-    const tokens = must(await db.from("push_devices").select("token").eq("user_id", userId)).map((row: { token: string }) => row.token);
+    const devices = must(await db.from("push_devices").select("token, known_rings").eq("user_id", userId)) as Device[];
+    const rings = (must(await db.rpc("push_rings", { uid: userId, horizon: HIGH_HORIZON })) as string[]).map((at) => Date.parse(at));
+    const legacyHigh = devices.some((device) => !device.known_rings) && (must(await db.rpc("push_ring_due_soon", { uid: userId, horizon: LEGACY_HORIZON })) as boolean);
+    const sentAt = String(Date.now());
     let sent = 0;
-    for (const token of tokens) {
+    for (const { token, known_rings: known } of devices) {
+      const high = calls.length > 0 || (known ? needsHigh(rings, known, Date.now()) : legacyHigh);
+      if (high) console.log(`high push for ${userId}: ${calls.length > 0 ? `${calls.length} call(s)` : "a ring the phone may not learn of in time"}`);
+      const messages = [...calls, { high, data: { kind: "refresh", sent_at: sentAt } }];
       for (const message of messages) {
         const status = await send(token, message);
         if (status === "gone") {
@@ -65,13 +80,12 @@ Deno.serve(async (request) => {
   }
 });
 
-// The refresh, and a message per call due soon, each call's id added to `claimed` as it is claimed.
-// The calls are read here rather than from the trigger, so a call set by any client is pushed alike.
-async function messagesFor(userId: string, claimed: string[]): Promise<Message[]> {
+// A message per call due soon, each call's id added to `claimed` as it is claimed. The calls are read
+// here rather than from the trigger, so a call set by any client is pushed alike.
+async function callsFor(userId: string, claimed: string[]): Promise<Message[]> {
   const now = Date.now();
   const sentAt = String(now);
-  const dueSoon = must(await db.rpc("push_ring_due_soon", { uid: userId, horizon: RING_HORIZON })) as boolean;
-  const dueCalls = must(await db.rpc("push_due_calls", { uid: userId, stale: STALE_CALL, horizon: RING_HORIZON })) as { id: string; at: string; label: string }[];
+  const dueCalls = must(await db.rpc("push_due_calls", { uid: userId, stale: STALE_CALL, horizon: CALL_HORIZON })) as { id: string; at: string; label: string }[];
   // Each call once: those this request claims first
   const calls = [];
   for (const call of dueCalls) {
@@ -81,15 +95,10 @@ async function messagesFor(userId: string, claimed: string[]): Promise<Message[]
       calls.push(call);
     }
   }
-  const high = dueSoon || calls.length > 0;
-  if (high) console.log(`high push for ${userId}: ${calls.length > 0 ? `${calls.length} call(s)` : "ring due soon"}`);
-  return [
-    ...calls.map((call) => {
-      const at = new Date(call.at).getTime();
-      return { high: true, ttlMs: Math.max(0, at + STALE_CALL_MS - now), data: { kind: "call", id: call.id, at: String(at), label: call.label, sent_at: sentAt } };
-    }),
-    { high, data: { kind: "refresh", sent_at: sentAt } },
-  ];
+  return calls.map((call) => {
+    const at = new Date(call.at).getTime();
+    return { high: true, ttlMs: Math.max(0, at + STALE_CALL_MS - now), data: { kind: "call", id: call.id, at: String(at), label: call.label, sent_at: sentAt } };
+  });
 }
 
 // Records this request as the latest, waits, and says whether it still is
