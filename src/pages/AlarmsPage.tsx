@@ -4,6 +4,7 @@ import { Popup } from "../components/Popup";
 import { Switch } from "../components/Switch";
 import { TimeField } from "../components/TimeField";
 import { alarmsAvailable } from "../lib/alarms";
+import { useStepEntrance } from "../lib/usePageEntrance";
 import { useToday } from "../lib/useToday";
 import { addDays, week } from "../shared/dates";
 import { buildGraphModel } from "../shared/graphModel";
@@ -46,6 +47,8 @@ export function AlarmsPage({ snapshot, act }: { snapshot: Snapshot; act: Act }) 
   const [adding, setAdding] = useState<"alarm" | "event">("alarm");
   // The ring of a repeating alarm or a routine being moved, that day only
   const [moving, setMoving] = useState<AlarmInstance | null>(null);
+  // Today, tomorrow and the repeating alarms, in that order
+  const listBox = useStepEntrance(view === "all" ? 2 : ahead);
 
   const save = (alarm: Omit<Alarm, "id" | "enabled" | "eventId">) => {
     if (editing === "new") void act("createAlarm", { ...alarm, id: crypto.randomUUID(), enabled: true, eventId: null });
@@ -68,8 +71,8 @@ export function AlarmsPage({ snapshot, act }: { snapshot: Snapshot; act: Act }) 
   // centred in it on the desktop, and is as tall as its rows (at least the screen)
   return (
     <div className="relative flex min-h-0 w-full min-w-0 flex-1">
-      <div className="panel-scroll to-edge flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
-        <section className="mx-auto flex w-full max-w-xl shrink-0 grow flex-col gap-5 px-1 pt-2 pb-24 phone:max-w-none phone:px-0">
+      <div className="panel-scroll to-edge flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto">
+        <section className="mx-auto flex w-full max-w-xl shrink-0 grow flex-col gap-5 px-1 pt-2 pb-[50vh] phone:max-w-none phone:px-0">
           <div className="flex items-center justify-between gap-3">
             {view === "day" ? (
               <div className="flex items-center gap-1">
@@ -97,27 +100,30 @@ export function AlarmsPage({ snapshot, act }: { snapshot: Snapshot; act: Act }) 
 
           {alarmsAvailable ? null : <p className="-mt-3 text-[11.5px] text-muted">Alarms ring on your phone.</p>}
 
-          {view === "day" ? (
-            <DayRings
-              snapshot={snapshot}
-              date={date}
-              act={act}
-              onOpenAlarm={(alarm) => (alarm.time ? edit(alarm) : setOpening({ kind: "alarm", id: alarm.id }))}
-              onOpenEvent={(event) => setOpening({ kind: "event", id: event.id })}
-              onOpenDeadline={(deadline) => setOpening({ kind: "deadline", id: deadline.id })}
-              onMove={setMoving}
-            />
-          ) : (
-            <AllAlarms alarms={snapshot.alarms} events={snapshot.events} act={act} onEdit={edit} onOpenEvent={(event) => setOpening({ kind: "event", id: event.id })} />
-          )}
+          <div ref={listBox}>
+            {view === "day" ? (
+              <DayRings
+                snapshot={snapshot}
+                date={date}
+                act={act}
+                onOpenAlarm={(alarm) => (alarm.time ? edit(alarm) : setOpening({ kind: "alarm", id: alarm.id }))}
+                onOpenEvent={(event) => setOpening({ kind: "event", id: event.id })}
+                onOpenDeadline={(deadline) => setOpening({ kind: "deadline", id: deadline.id })}
+                onMove={setMoving}
+              />
+            ) : (
+              <AllAlarms alarms={snapshot.alarms} events={snapshot.events} act={act} onEdit={edit} onOpenEvent={(event) => setOpening({ kind: "event", id: event.id })} />
+            )}
+          </div>
         </section>
       </div>
 
+      {/* Beside the column where the window has room, so it covers no row's switch */}
       <button
         type="button"
         onClick={() => (view === "day" ? setOpening({ kind: "new", date }) : setEditingId("new"))}
         aria-label={view === "day" ? "New on this day" : "New repeating"}
-        className="absolute right-[max(1rem,calc(50%-18rem+1rem))] bottom-4 flex h-14 w-14 phone:right-4 items-center justify-center rounded-full bg-ember text-3xl leading-none text-canvas shadow-[var(--card-shadow)] hover:brightness-110"
+        className="absolute right-[max(1rem,calc(50%-18rem+1rem))] bottom-4 flex h-14 w-14 min-[900px]:not-phone:right-[calc(50%-18rem-5rem)] phone:right-4 items-center justify-center rounded-full bg-ember text-3xl leading-none text-canvas shadow-[var(--card-shadow)] hover:brightness-110"
       >
         +
       </button>

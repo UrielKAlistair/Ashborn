@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { useStepEntrance } from "../../lib/usePageEntrance";
 import { addDays, clockAfter, daysBetween, showTime, week } from "../../shared/dates";
 import { nowPlace } from "../../shared/schedule";
 import type { ISODate } from "../../shared/types";
@@ -81,6 +82,7 @@ function dayName(date: ISODate, today: ISODate) {
 
 export function WeekColumns({ calendar, today, monday, onWeek, onOpen, onDay, now, act }: CalendarViewProps) {
   const days = Array.from({ length: 7 }, (_, index) => addDays(monday, index));
+  const weekBox = useStepEntrance(Date.parse(monday));
   return (
     <section className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
       <div className="flex items-center gap-2">
@@ -98,7 +100,7 @@ export function WeekColumns({ calendar, today, monday, onWeek, onOpen, onDay, no
         <Arrow label="Previous week" onClick={() => onWeek(addDays(monday, -7))}>
           ‹
         </Arrow>
-        <div className="grid min-h-0 min-w-0 flex-1 grid-cols-7 gap-2">
+        <div ref={weekBox} className="grid min-h-0 min-w-0 flex-1 grid-cols-7 gap-2">
           {days.map((date) => (
             <DayColumn key={date} date={date} events={eventsOn(date, calendar, today)} today={today} now={now} onOpen={onOpen} onDay={onDay} act={act} />
           ))}
@@ -142,13 +144,20 @@ function DayColumn({ date, events, today, now, onOpen, onDay, act }: { date: ISO
 function EventCard({ event, today, past, onOpen, act }: { event: CalendarEvent; today: ISODate; past: boolean; onOpen: (event: CalendarEvent) => void; act: Act }) {
   const off = event.kind === "alarm" && !event.alarm.enabled;
   return (
-    <div role="group" aria-label={event.title} className={`rounded-lg border-l-[3px] bg-ink/[0.035] px-2 py-1.5 hover:bg-ink/[0.06] ${edgeClass(event, today)} ${off || past ? "opacity-50" : ""}`}>
-      <div className="flex items-start gap-1.5">
+    // The title takes the column's full width and the mark sits on the detail line. A press anywhere
+    // opens the event: the title's button carries it for the keyboard, by bubbling; the tick stops its own
+    <div
+      role="group"
+      aria-label={event.title}
+      onClick={() => onOpen(event)}
+      className={`cursor-pointer rounded-lg border-l-[3px] bg-ink/[0.035] px-2 py-1.5 hover:bg-ink/[0.06] ${edgeClass(event, today)} ${off || past ? "opacity-50" : ""}`}
+    >
+      <button type="button" aria-label={`Open ${event.title}`} className="block w-full text-left text-[12.5px] leading-snug text-ink/90 [overflow-wrap:anywhere]">
+        {event.title}
+      </button>
+      <div className="mt-0.5 flex items-start gap-1.5">
         {event.kind === "deadline" ? <Tick done={false} onClick={() => void act("completeDeadline", event.id)} /> : <TimeMark event={event} />}
-        <button type="button" onClick={() => onOpen(event)} aria-label={`Open ${event.title}`} className="min-w-0 flex-1 text-left">
-          <span className="block text-[12.5px] leading-snug text-ink/90 [overflow-wrap:anywhere]">{event.title}</span>
-          <span className="block text-[10.5px] text-muted">{cardDetail(event, today, off)}</span>
-        </button>
+        <span className="min-w-0 flex-1 text-[10.5px] leading-4 text-muted">{cardDetail(event, today, off)}</span>
       </div>
     </div>
   );
@@ -166,57 +175,74 @@ function Arrow({ label, onClick, children }: { label: string; onClick: () => voi
 
 export function WeekList({ calendar, today, monday, onWeek, onOpen, onDay, now, act }: CalendarViewProps) {
   const [weeks, setWeeks] = useState(WEEKS_SHOWN);
+  // This week's past days, shown in full under the week's title once opened
+  const [pastOpen, setPastOpen] = useState(false);
+  const renderDay = (date: ISODate) => {
+    const events = eventsOn(date, calendar, today);
+    const place = date === today ? nowAmong(events, now) : null;
+    return (
+      <div key={date} className={`space-y-2 ${date < today ? "opacity-60" : ""}`}>
+        <DayHeader date={date} today={today} onClick={() => onDay(date)} />
+        {events.map((event, index) => (
+          <div key={event.id} className="space-y-2">
+            {place?.row === index && place.inside === null ? <NowLine now={now} /> : null}
+            <NowAcross now={now} inside={place?.row === index ? place.inside : null}>
+              <EventRow event={event} today={today} past={date < today || (date === today && over(event, now))} onOpen={onOpen} act={act} />
+            </NowAcross>
+          </div>
+        ))}
+        {place && place.row === events.length && events.length > 0 ? <NowLine now={now} /> : null}
+        {events.length ? null : <p className="px-1 py-1 font-['Silkscreen'] text-[11px] text-muted">Nothing on today.</p>}
+      </div>
+    );
+  };
   return (
     <div className="flex flex-col gap-7">
       {monday === weekStart(today) ? null : (
-        <button type="button" onClick={() => onWeek(weekStart(today))} className="self-start rounded-lg border border-ink/12 px-3 py-1.5 text-[12.5px] text-ink/80 hover:bg-ink/6 phone:min-h-11">
+        <button type="button" onClick={() => onWeek(weekStart(today))} className="self-start rounded-lg border border-ink/12 px-3 py-1.5 font-['Silkscreen'] text-[11px] text-ink/80 hover:bg-ink/6 phone:min-h-11">
           ‹ Back to this week
         </button>
       )}
       {Array.from({ length: weeks }, (_, index) => {
         const first = addDays(monday, 7 * index);
-        // Days gone by are left out, unless something is still on them
-        const days = Array.from({ length: 7 }, (_, offset) => addDays(first, offset)).filter((date) => date >= today || eventsOn(date, calendar, today).length > 0);
+        // Days gone by that held something fold under one button, so the list opens on today
+        const all = Array.from({ length: 7 }, (_, offset) => addDays(first, offset));
+        const earlier = all.filter((date) => date < today && eventsOn(date, calendar, today).length > 0);
+        const days = all.filter((date) => date >= today);
         const busy = days.filter((date) => date === today || eventsOn(date, calendar, today).length > 0);
         const free = days.filter((date) => !busy.includes(date));
         return (
           <section key={first} aria-label={`Week of ${dayLabel(first)}`} className="space-y-5">
             <p className="caps font-['Silkscreen'] text-[11px] text-muted">{weekTitle(first, today)}</p>
-            {busy.map((date) => {
-              const events = eventsOn(date, calendar, today);
-              const place = date === today ? nowAmong(events, now) : null;
-              return (
-                <div key={date} className="space-y-2">
-                  <DayHeader date={date} today={today} onClick={() => onDay(date)} />
-                  {events.map((event, index) => (
-                    <div key={event.id} className="space-y-2">
-                      {place?.row === index && place.inside === null ? <NowLine now={now} /> : null}
-                      <NowAcross now={now} inside={place?.row === index ? place.inside : null}>
-                        <EventRow event={event} today={today} past={date === today && over(event, now)} onOpen={onOpen} act={act} />
-                      </NowAcross>
-                    </div>
-                  ))}
-                  {place && place.row === events.length && events.length > 0 ? <NowLine now={now} /> : null}
-                  {events.length ? null : <p className="px-1 py-1 text-[12px] text-muted">Nothing on today.</p>}
-                </div>
-              );
-            })}
-            {free.length > 0 ? (
-              <div className="flex flex-wrap items-center gap-x-1 gap-y-1 text-[11.5px] text-muted">
-                <span className="mr-1">Free</span>
-                {free.map((date) => (
-                  <button key={date} type="button" onClick={() => onDay(date)} aria-label={`See ${dayLabel(date)}`} className="min-h-9 rounded-md px-2 font-mono hover:bg-ink/6 hover:text-ink/85">
-                    {dayLabel(date, { weekday: "short", day: "numeric" })}
-                  </button>
-                ))}
-              </div>
+            {earlier.length > 0 ? (
+              <button type="button" onClick={() => setPastOpen(!pastOpen)} aria-expanded={pastOpen} className="flex min-h-9 w-full items-center gap-2 rounded-lg border border-ink/12 px-3 py-1.5 text-left font-['Silkscreen'] text-[11px] text-ink/75 hover:bg-ink/6">
+                <span aria-hidden>{pastOpen ? "▾" : "▸"}</span>
+                {pastOpen ? "Hide" : "Show"} past days ({earlier.length})
+              </button>
             ) : null}
+            {pastOpen ? earlier.map(renderDay) : null}
+            {busy.map(renderDay)}
+            {free.length > 0 ? <DayLinks label="Free" dates={free} onDay={onDay} /> : null}
           </section>
         );
       })}
-      <button type="button" onClick={() => setWeeks(weeks + WEEKS_SHOWN)} className="min-h-11 self-center rounded-lg border border-ink/12 px-3 py-1.5 text-[12.5px] text-ink/80 hover:bg-ink/6">
+      <button type="button" onClick={() => setWeeks(weeks + WEEKS_SHOWN)} className="min-h-11 self-center rounded-lg border border-ink/12 px-3 py-1.5 font-['Silkscreen'] text-[11px] text-ink/80 hover:bg-ink/6">
         Show {WEEKS_SHOWN} more weeks
       </button>
+    </div>
+  );
+}
+
+// Days named in one line, each opening that day
+function DayLinks({ label, dates, onDay }: { label: string; dates: ISODate[]; onDay: (date: ISODate) => void }) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-1 gap-y-1 font-['Silkscreen'] text-[11px] text-muted">
+      <span className="mr-1">{label}</span>
+      {dates.map((date) => (
+        <button key={date} type="button" onClick={() => onDay(date)} aria-label={`See ${dayLabel(date)}`} className="min-h-9 rounded-md px-2 font-['Silkscreen'] hover:bg-ink/6 hover:text-ink/85">
+          {dayLabel(date, { weekday: "short", day: "numeric" })}
+        </button>
+      ))}
     </div>
   );
 }
@@ -227,7 +253,7 @@ function DayHeader({ date, today, onClick }: { date: ISODate; today: ISODate; on
   return (
     <button type="button" onClick={onClick} aria-label={`See ${isToday ? "today" : dayLabel(date)}`} className={`flex w-full items-baseline gap-3 border-b pb-1.5 text-left hover:border-ink/30 ${isToday ? "border-ember/50 text-ember" : "border-ink/12 text-ink/85"}`}>
       <span className="font-['Silkscreen'] text-[14px]">{dayName(date, today)}</span>
-      <span className="font-mono text-[11.5px] text-muted">{dayLabel(date, { day: "numeric", month: "short" })}</span>
+      <span className="font-['Silkscreen'] text-[11px] text-muted">{dayLabel(date, { day: "numeric", month: "short" })}</span>
     </button>
   );
 }
@@ -241,7 +267,7 @@ function EventRow({ event, today, past, onOpen, act }: { event: CalendarEvent; t
       {event.kind === "deadline" ? <Tick done={false} onClick={() => void act("completeDeadline", event.id)} /> : <TimeMark event={event} />}
       <button type="button" onClick={() => onOpen(event)} aria-label={`Open ${event.title}`} className="min-h-9 min-w-0 flex-1 text-left">
         <span className="line-clamp-2 text-[13px] leading-snug text-ink/90 [overflow-wrap:anywhere]">{event.title}</span>
-        <span className="mt-0.5 block text-[11px] text-muted">{cardDetail(event, today, off)}</span>
+        <span className="mt-0.5 block font-['Silkscreen'] text-[10.5px] text-muted">{cardDetail(event, today, off)}</span>
       </button>
     </div>
   );

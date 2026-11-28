@@ -83,31 +83,66 @@ function PhoneDays({ kitchen, act, date, onOpenRecipe }: DaysProps) {
     if (element) element.scrollLeft = mealDaysBack * element.clientWidth;
   }, [date]);
 
+  // Swipe from card `index` one card earlier (-1) or later (1), as a header's neighbour names do. Focus
+  // follows to the new card's neighbour on the same side, so it stays on screen.
+  const step = (index: number, by: -1 | 1) => {
+    const element = strip.current!;
+    element.scrollTo({ left: (index + by) * element.clientWidth, behavior: "smooth" });
+    const neighbours = element.children[index + by].querySelectorAll<HTMLButtonElement>("button[data-side]");
+    const same = [...neighbours].find((button) => button.dataset.side === (by < 0 ? "earlier" : "later"));
+    (same ?? neighbours[0])?.focus({ preventScroll: true });
+  };
+
   return (
     <div ref={strip} className="flex min-h-0 flex-1 snap-x py-px snap-mandatory overflow-x-auto overscroll-x-contain [scrollbar-width:none]">
-      {days.map((day) => (
+      {days.map((day, index) => (
         // A day's card is as tall as its meals, up to the strip's height, rather than stretched to it
         <div key={day} className="flex w-full shrink-0 snap-center items-start px-0.5">
-          <Day kitchen={kitchen} act={act} day={day} today={date} onOpenRecipe={onOpenRecipe} />
+          <Day
+            kitchen={kitchen}
+            act={act}
+            day={day}
+            today={date}
+            onOpenRecipe={onOpenRecipe}
+            neighbours={{ earlier: index > 0 ? () => step(index, -1) : undefined, later: index < days.length - 1 ? () => step(index, 1) : undefined }}
+          />
         </div>
       ))}
     </div>
   );
 }
 
-function Day({ kitchen, act, day, today: date, onOpenRecipe }: { kitchen: Kitchen; act: Act; day: ISODate; today: ISODate; onOpenRecipe: (id: string) => void }) {
+function dayName(day: ISODate, today: ISODate): string {
+  const offset = daysBetween(today, day);
+  return offset === 0 ? "Today" : offset === -1 ? "Yesterday" : offset === 1 ? "Tomorrow" : weekdayOf(day);
+}
+
+// The phone's card names the days either side in its header, each a press that swipes to it
+type Neighbours = { earlier?: () => void; later?: () => void };
+
+function Day({ kitchen, act, day, today: date, onOpenRecipe, neighbours }: { kitchen: Kitchen; act: Act; day: ISODate; today: ISODate; onOpenRecipe: (id: string) => void; neighbours?: Neighbours }) {
   const offset = daysBetween(date, day);
-  const name = offset === 0 ? "Today" : offset === -1 ? "Yesterday" : offset === 1 ? "Tomorrow" : weekdayOf(day);
+  const title = (
+    <>
+      <span className={`font-display text-[13px] font-semibold ${offset === 0 ? "text-ember" : "text-ink/85"}`}>{dayName(day, date)}</span>
+      <span className="whitespace-nowrap font-mono text-[11px] tabular-nums text-muted">{day.slice(5)}</span>
+    </>
+  );
 
   return (
     <div
       aria-label={`Meals on ${day}`}
       className={`panel-scroll flex max-h-full min-h-0 w-full flex-col gap-1.5 overflow-y-auto rounded-xl p-2 ${offset === 0 ? "bg-ember/[0.06] ring-1 ring-ember/30" : "bg-ink/[0.015]"} ${offset < 0 ? "opacity-70" : ""}`}
     >
-      <p className="flex flex-wrap items-baseline justify-between gap-x-2 px-1 pb-0.5">
-        <span className={`font-display text-[13px] font-semibold ${offset === 0 ? "text-ember" : "text-ink/85"}`}>{name}</span>
-        <span className="whitespace-nowrap font-mono text-[11px] tabular-nums text-muted">{day.slice(5)}</span>
-      </p>
+      {neighbours ? (
+        <div className="grid grid-cols-[1fr_auto_1fr] items-baseline gap-x-2 px-1 pb-0.5">
+          <Neighbour label={dayName(addDays(day, -1), date)} side="earlier" onClick={neighbours.earlier} />
+          <p className="flex items-baseline gap-2">{title}</p>
+          <Neighbour label={dayName(addDays(day, 1), date)} side="later" onClick={neighbours.later} />
+        </div>
+      ) : (
+        <p className="flex flex-wrap items-baseline justify-between gap-x-2 px-1 pb-0.5">{title}</p>
+      )}
       {mealSlots.map((slot) => (
         <MealCell key={slot} kitchen={kitchen} act={act} meal={shownMeal(kitchen, day, slot)} onOpenRecipe={onOpenRecipe} />
       ))}
@@ -123,6 +158,9 @@ function MealCell({ kitchen, act, meal, onOpenRecipe }: { kitchen: Kitchen; act:
   const cooked = meal.status === "cooked";
   const cancelled = meal.status === "cancelled";
   const empty = !meal.description && meal.recipeIds.length === 0;
+  // A dish named the same as its one recipe is said once, by the recipe's link
+  const linked = kitchen.recipes.filter((recipe) => meal.recipeIds.includes(recipe.id));
+  const saysRecipe = linked.length === 1 && linked[0].title.trim().toLowerCase() === meal.description.trim().toLowerCase();
   const id = () => meal.id || crypto.randomUUID();
 
   const tick = () => {
@@ -152,11 +190,17 @@ function MealCell({ kitchen, act, meal, onOpenRecipe }: { kitchen: Kitchen; act:
   }
 
   return (
-    <div role="group" aria-label={`${meal.slot} on ${meal.date}`} className={`group relative rounded-lg px-2.5 py-2 ${empty ? "border border-dashed border-ink/8" : "bg-ink/[0.035] hover:bg-ink/[0.055]"} ${cooked ? "opacity-55" : ""}`}>
+    <div
+      role="group"
+      aria-label={`${meal.slot} on ${meal.date}`}
+      // An empty slot is only its name; a press anywhere on it plans it
+      onClick={empty ? () => setEditing(true) : undefined}
+      className={`group relative rounded-lg px-2.5 py-2 ${empty ? "cursor-pointer border border-dashed border-ink/8 hover:border-ink/20" : "bg-ink/[0.035] hover:bg-ink/[0.055]"} ${cooked ? "opacity-55" : ""}`}
+    >
       <div className="flex items-center gap-2">
         {empty || cancelled ? null : <Tick done={cooked} onClick={tick} />}
         <p className="min-w-0 flex-1 text-[11.5px] capitalize text-muted">
-          {meal.slot} <span className="whitespace-nowrap font-mono text-[10.5px] tabular-nums text-ink/35">{showTime(mealTimes[meal.slot])}</span>
+          {meal.slot} <span className="block whitespace-nowrap font-mono phone:inline text-[10.5px] tabular-nums text-ink/35">{showTime(mealTimes[meal.slot])}</span>
         </p>
         {/* Over the slot's name until hovered on the desktop, where a day's column has no room for both */}
         <div className="absolute top-1.5 right-1.5 flex items-center gap-2 rounded-md bg-card px-1.5 py-0.5 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 phone:static phone:gap-0 phone:bg-transparent phone:p-0 phone:opacity-100">
@@ -178,10 +222,10 @@ function MealCell({ kitchen, act, meal, onOpenRecipe }: { kitchen: Kitchen; act:
         </div>
       </div>
 
-      <p className={`mt-1 text-[13px] leading-snug ${cancelled ? "text-ink/35 line-through" : "text-ink/85"} ${meal.fromDefault ? "italic" : ""}`}>
-        {meal.description || (empty ? <span className="text-muted not-italic">Nothing planned</span> : null)}
-      </p>
-      <RecipeLinks kitchen={kitchen} recipeIds={meal.recipeIds} onOpenRecipe={onOpenRecipe} />
+      {meal.description && !saysRecipe ? (
+        <p className={`mt-1 text-[13px] leading-snug ${cancelled ? "text-ink/35 line-through" : "text-ink/85"} ${meal.fromDefault ? "italic" : ""}`}>{meal.description}</p>
+      ) : null}
+      <RecipeLinks kitchen={kitchen} recipeIds={meal.recipeIds} onOpenRecipe={onOpenRecipe} asTitle={saysRecipe} />
 
       {untracked.length > 0 ? (
         <button
@@ -196,7 +240,8 @@ function MealCell({ kitchen, act, meal, onOpenRecipe }: { kitchen: Kitchen; act:
   );
 }
 
-function RecipeLinks({ kitchen, recipeIds, onOpenRecipe }: { kitchen: Kitchen; recipeIds: string[]; onOpenRecipe: (id: string) => void }) {
+// The meal's recipes as links; one standing for the dish's name reads at the name's size
+function RecipeLinks({ kitchen, recipeIds, onOpenRecipe, asTitle = false }: { kitchen: Kitchen; recipeIds: string[]; onOpenRecipe: (id: string) => void; asTitle?: boolean }) {
   const recipes = kitchen.recipes.filter((recipe) => recipeIds.includes(recipe.id));
   if (recipes.length === 0) return null;
 
@@ -207,7 +252,11 @@ function RecipeLinks({ kitchen, recipeIds, onOpenRecipe }: { kitchen: Kitchen; r
           key={recipe.id}
           type="button"
           onClick={() => onOpenRecipe(recipe.id)}
-          className="rounded-md bg-ink/8 px-1.5 py-0.5 text-[11px] text-ink/75 hover:bg-ink/12 phone:px-2 phone:py-1 relative before:absolute before:-inset-y-2.5 before:inset-x-0 before:content-['']"
+          className={`relative before:absolute before:-inset-y-2.5 before:inset-x-0 before:content-[''] ${
+            asTitle
+              ? "text-left text-[13px] leading-snug text-ink/85 underline decoration-ink/25 underline-offset-4 hover:decoration-ember"
+              : "rounded-md bg-ink/8 px-1.5 py-0.5 text-[11px] text-ink/75 hover:bg-ink/12 phone:px-2 phone:py-1"
+          }`}
         >
           {recipe.title}
         </button>
@@ -337,6 +386,23 @@ function DefaultCell({ kitchen, act, weekday, slot, onOpenRecipe }: { kitchen: K
       <p className="mt-1 text-[13px] leading-snug text-ink/85">{meal?.description || <span className="text-ink/30">Nothing</span>}</p>
       <RecipeLinks kitchen={kitchen} recipeIds={meal?.recipeIds ?? []} onOpenRecipe={onOpenRecipe} />
     </div>
+  );
+}
+
+// A neighbouring day's name, quiet, with its tap area stretched to the header's height; none past the strip's ends
+function Neighbour({ label, side, onClick }: { label: string; side: "earlier" | "later"; onClick?: () => void }) {
+  if (!onClick) return <span />;
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      data-side={side}
+      aria-label={`Show ${label}`}
+      className={`relative whitespace-nowrap text-[11.5px] text-ink/40 before:absolute before:-inset-y-2 before:-inset-x-1 before:content-[''] hover:text-ink/70 ${side === "earlier" ? "justify-self-start" : "justify-self-end"}`}
+    >
+      {side === "earlier" ? `‹ ${label}` : `${label} ›`}
+    </button>
   );
 }
 
