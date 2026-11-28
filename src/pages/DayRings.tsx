@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Switch } from "../components/Switch";
 import { TimeField } from "../components/TimeField";
 import { useNow } from "../lib/useNow";
 import { addDays, atTime, clockAfter, clockOf, daysBetween, showTime, startOfDay, toISODate, week } from "../shared/dates";
-import { eventsOn, movedLabel, nowPlace, upcomingAlarms, type AlarmInstance, type DayEvent } from "../shared/schedule";
+import { eventsOn, movedLabel, nowPlace, spanLanes, upcomingAlarms, type AlarmInstance, type DayEvent } from "../shared/schedule";
 import type { Alarm, Deadline, ISODate, ScheduleEvent, Snapshot, Weekday } from "../shared/types";
 import { field, kindLabels } from "./alarmParts";
 import { canHover } from "./home/graphLayout";
@@ -18,7 +18,8 @@ import type { Act } from "./home/HomePage";
  * The Alarms screen's day and the Calendar's day are this one view.
  * Each ring still to come shows how long until it rings and a switch that skips that ring alone; an
  * event shows how long until it starts, and is lit while it is on. On today a blue line marks now
- * (nowPlace): between rows, or across an event that is on, as far down it as the event has gone.
+ * (nowPlace): between rows, or across an event that is on, as far down it as the event has gone. Rows
+ * that start while an event is on sit right of a column running down from its card (spanLanes).
  * What is over is greyed. Taps are reported up: a one-time alarm, an event or a deadline to open,
  * a ring of a repeating alarm or a routine to move (MoveRing), before or after it has rung.
  * Rings are computed from the snapshot (shared/schedule.ts), as the phone computes them.
@@ -57,6 +58,12 @@ export function DayRings({ snapshot, date, act, onOpenAlarm, onOpenEvent, onOpen
   // An overdue deadline moves to today, and leaves the day it was due on, until it is ticked or deleted
   const deadlines = snapshot.deadlines.filter((deadline) => (deadline.dueDate === date && date >= today) || (date === today && deadline.dueDate < today));
   const place = date === today ? nowPlace(entries, now) : null;
+  const spans = spanLanes(entries);
+  const held = (index: number) =>
+    spans[index].inside.map(({ lane, event, last }) => {
+      const { over } = eventState(entries[event].at, (entries[event] as { minutes?: number | null }).minutes, now);
+      return { lane, last, dim: over };
+    });
 
   if (entries.length === 0 && deadlines.length === 0) return <p className="rounded-xl bg-ink/[0.02] px-3 py-2.5 text-[12px] text-muted">Nothing on this day.</p>;
   return (
@@ -65,16 +72,18 @@ export function DayRings({ snapshot, date, act, onOpenAlarm, onOpenEvent, onOpen
         <DeadlineRow key={deadline.id} deadline={deadline} today={today} act={act} onOpen={() => onOpenDeadline(deadline)} />
       ))}
       {entries.map((entry, index) => (
-        <div key={entry.type === "ring" ? entry.ring.key : entry.event.key} className="space-y-2.5">
-          {place?.row === index && place.inside === null ? <NowLine now={now} /> : null}
-          <NowAcross now={now} inside={place?.row === index ? place.inside : null}>
-            {entry.type === "event" ? (
-              <EventRow event={entry.event} ring={entry.ring} on={entry.ring ? !skipped.has(entry.ring.key) : false} now={now} act={act} onOpen={() => onOpenEvent(entry.event.event)} />
-            ) : (
-              <RingRow ring={entry.ring} on={!skipped.has(entry.ring.key)} snapshot={snapshot} now={now} act={act} onOpenAlarm={onOpenAlarm} onMove={onMove} />
-            )}
-          </NowAcross>
-        </div>
+        <InEvents key={entry.type === "ring" ? entry.ring.key : entry.event.key} held={held(index)} look="card" gapPx={10}>
+          <div className="space-y-2.5">
+            {place?.row === index && place.inside === null ? <NowLine now={now} /> : null}
+            <NowAcross now={now} inside={place?.row === index ? place.inside : null} halo="var(--color-card)">
+              {entry.type === "event" ? (
+                <EventRow event={entry.event} lane={spans[index].own} ring={entry.ring} on={entry.ring ? !skipped.has(entry.ring.key) : false} now={now} act={act} onOpen={() => onOpenEvent(entry.event.event)} />
+              ) : (
+                <RingRow ring={entry.ring} on={!skipped.has(entry.ring.key)} snapshot={snapshot} now={now} act={act} onOpenAlarm={onOpenAlarm} onMove={onMove} />
+              )}
+            </NowAcross>
+          </div>
+        </InEvents>
       ))}
       {place && entries.length > 0 && place.row === entries.length ? <NowLine now={now} /> : null}
     </RowList>
@@ -106,10 +115,8 @@ function RingRow({ ring, on, snapshot, now, act, onOpenAlarm, onMove }: { ring: 
 
 // One event of the day: its start, how long until it starts (or that it is on), its span; lit while
 // on. One that rings at its start has a bell, and that ring's switch until it has rung.
-function EventRow({ event, ring, on, now, act, onOpen }: { event: DayEvent; ring?: AlarmInstance; on: boolean; now: Date; act: Act; onOpen: () => void }) {
-  const ends = new Date(event.at.getTime() + (event.minutes ?? 0) * 60_000);
-  const running = event.at <= now && now < ends;
-  const over = !running && ends <= now;
+function EventRow({ event, lane, ring, on, now, act, onOpen }: { event: DayEvent; lane: number | null; ring?: AlarmInstance; on: boolean; now: Date; act: Act; onOpen: () => void }) {
+  const { running, over } = eventState(event.at, event.minutes, now);
   const start = clockOf(event.at);
   const span = event.minutes ? `${showTime(start)} – ${showTime(clockAfter(start, event.minutes))} · ${lasts(event.minutes)}` : showTime(start);
   const { weekdays, time, rings, details } = event.event;
@@ -118,6 +125,7 @@ function EventRow({ event, ring, on, now, act, onOpen }: { event: DayEvent; ring
     <Row
       time={start}
       tone="event"
+      lane={lane}
       lit={running}
       title={event.title}
       detail={
@@ -176,13 +184,15 @@ export function ringsIn(at: Date, now: Date) {
   return `in ${Math.floor(hours / 24)}d${hours % 24 ? ` ${hours % 24}h` : ""}`;
 }
 
-// The current time, as a blue rule across the list; `across` a row, its words sit on a patch of the
-// page's colour so the row's text under them doesn't show through
-export function NowLine({ now, across = false }: { now: Date; across?: boolean }) {
+// The current time, as a blue rule across the list. Drawn over a row when now falls inside it (`across`),
+// its words get a thin outline in the colour under them (`halo`) so the row's text doesn't tangle with
+// them. Among rows an event holds, it reaches back left over the handles (--held-inset, set by InEvents),
+// drawn above them, to span the whole list.
+export function NowLine({ now, across = false, halo }: { now: Date; across?: boolean; halo?: string }) {
   return (
-    <div role="separator" aria-label="Now" className="flex items-center gap-2 py-1 font-['Silkscreen'] whitespace-nowrap text-sky-400">
+    <div role="separator" aria-label="Now" className={`flex items-center gap-2 py-1 font-['Silkscreen'] whitespace-nowrap text-sky-400 ${across ? "" : "relative -ml-(--held-inset)"}`}>
       <span className="h-0.5 min-w-2 flex-1 rounded-full bg-sky-400" />
-      <span className={`flex items-baseline gap-2 ${across ? "rounded bg-canvas px-1.5" : ""}`}>
+      <span className={`flex items-baseline gap-2 ${across ? "now-halo" : ""}`} style={across ? ({ "--now-halo": halo } as CSSProperties) : undefined}>
         <span className="text-[12px] tracking-wider">NOW</span>
         <span className="text-[11px] tabular-nums">{showTime(clockOf(now))}</span>
       </span>
@@ -191,17 +201,76 @@ export function NowLine({ now, across = false }: { now: Date; across?: boolean }
   );
 }
 
-// A row with, while `inside` is set, the line for now drawn across it that share of the way down
-export function NowAcross({ now, inside, children }: { now: Date; inside: number | null; children: ReactNode }) {
+// A row with, while `inside` is set, the line for now drawn across it that share of the way down; `halo`
+// is the row's colour
+export function NowAcross({ now, inside, halo = "var(--color-canvas)", children }: { now: Date; inside: number | null; halo?: string; children: ReactNode }) {
   if (inside === null) return <>{children}</>;
   return (
     <div className="relative">
       {children}
-      <div className="pointer-events-none absolute inset-x-0 -translate-y-1/2" style={{ top: `${inside * 100}%` }}>
-        <NowLine now={now} across />
+      <div className="pointer-events-none absolute right-0 -left-(--held-inset) -translate-y-1/2" style={{ top: `${inside * 100}%` }}>
+        <NowLine now={now} across halo={halo} />
       </div>
     </div>
   );
+}
+
+// An event holding other rows (spanLanes) has a handle: a vertical strip in its lane's colour, drawn
+// over the card's left edge (HandleTop) and running on down past the rows it holds (InEvents), one
+// figure with the card, whose bottom-left corner is squared where it leaves. The strip is a solid edge
+// with a faint band of the same colour beside it, constant while the event is on; the part below the
+// card fades once it is over. An event inside another has its own handle, right of the
+// outer one. `card` is under the day's cards, `flat` under the phone week list's rows, `slim` in the
+// desktop week's narrow days; `radius` is the card's.
+const LANES = 4;
+const LOOK = {
+  card: { width: 12, edge: 5, radius: 12, base: "var(--color-card)" },
+  flat: { width: 10, edge: 3, radius: 8, base: "transparent" },
+  slim: { width: 7, edge: 3, radius: 8, base: "transparent" },
+};
+const GAP = 6;
+export type FigureLook = keyof typeof LOOK;
+export type Held = { lane: number; last: boolean; dim: boolean };
+const lane = (index: number) => `var(--lane-${index % LANES})`;
+const mix = (index: number, share: string, base: string) => `color-mix(in oklab, ${lane(index)} ${share}, ${base})`;
+export const laneEdge = (index: number) => `color-mix(in oklab, ${lane(index)} 70%, transparent)`;
+
+function handleFill(look: FigureLook, index: number) {
+  const { edge, base } = LOOK[look];
+  const band = mix(index, "var(--handle-tint)", base);
+  return `linear-gradient(to right, ${mix(index, "80%", base)} ${edge}px, ${band} ${edge}px)`;
+}
+
+// The handle's part on the card, over its left edge
+export function HandleTop({ index, look }: { index: number; look: FigureLook }) {
+  const { width, radius } = LOOK[look];
+  return <span aria-hidden className="pointer-events-none absolute" style={{ left: -3, top: -1, bottom: -1, width, borderTopLeftRadius: radius, background: handleFill(look, index) }} />;
+}
+
+export function InEvents({ held, look, gapPx, children }: { held: Held[]; look: FigureLook; gapPx: number; children: ReactNode }) {
+  if (held.length === 0) return <>{children}</>;
+  const { width } = LOOK[look];
+  const step = width + GAP;
+  return (
+    <div className="relative" style={{ paddingLeft: "var(--held-inset)", "--held-inset": `${(Math.max(...held.map((one) => one.lane)) + 1) * step}px` } as CSSProperties}>
+      {held.map((one) => (
+        <span
+          key={one.lane}
+          aria-hidden
+          className={`absolute bottom-0 ${one.last ? "rounded-b-md" : ""} ${one.dim ? "opacity-50" : ""}`}
+          style={{ left: one.lane * step, width, top: -gapPx, background: handleFill(look, one.lane) }}
+        />
+      ))}
+      {children}
+    </div>
+  );
+}
+
+// Whether an event is on at `now`, or over
+function eventState(at: Date, minutes: number | null | undefined, now: Date) {
+  const ends = at.getTime() + (minutes ?? 0) * 60_000;
+  const running = at <= now && now.getTime() < ends;
+  return { running, over: !running && ends <= now.getTime() };
 }
 
 // Text cut to two lines with an ellipsis. Where a pointer can hover, resting on it a moment lifts the cut
@@ -249,8 +318,8 @@ export function RowList({ children }: { children: ReactNode }) {
 // A ring, an alarm or an event: its time (and how long until it) and what it is, then its switch. With
 // `onOpen`, the time and text are a button that opens it. `detail` sits under the title. The time
 // (HH:MM) shows on a 12-hour clock in Silkscreen, a square pixel face: ember for a ring, green for an
-// event, which is `lit` while it is on.
-export function Row({ time, title, detail, until, dim, tone = "ring", lit = false, onOpen, children }: { time: string; title: string; detail: ReactNode; until?: string; dim: boolean; tone?: "ring" | "event"; lit?: boolean; onOpen?: () => void; children: ReactNode }) {
+// event, which is `lit` while it is on. An event in a `lane` holds rows below it (InEvents).
+export function Row({ time, title, detail, until, dim, tone = "ring", lane = null, lit = false, onOpen, children }: { time: string; title: string; detail: ReactNode; until?: string; dim: boolean; tone?: "ring" | "event"; lane?: number | null; lit?: boolean; onOpen?: () => void; children: ReactNode }) {
   const ink = tone === "event" ? "text-emerald-300" : "text-ember";
   const [clock, half] = showTime(time).split(" ");
   const content = (
@@ -270,9 +339,16 @@ export function Row({ time, title, detail, until, dim, tone = "ring", lit = fals
       </span>
     </>
   );
-  // An event's wider left edge comes out of its padding, so its clock lines up with the rings'
+  // An event's wider left edge comes out of its padding, so its clock lines up with the rings'. Its
+  // colour is set on the element, over the paper theme's inked outline (.alarm-card).
   return (
-    <div role="group" aria-label={title} className={`alarm-card flex items-center gap-4 rounded-xl border py-4 pr-4 hover:border-ink/25 ${tone === "event" ? "border-l-[3px] border-ink/12 border-l-emerald-400/70 pl-[14px]" : "border-ink/12 pl-4"} ${lit ? "bg-emerald-400/[0.07]" : "bg-card"} ${dim ? "opacity-50" : ""}`}>
+    <div
+      role="group"
+      aria-label={title}
+      className={`alarm-card flex items-center gap-4 rounded-xl border py-4 pr-4 ${lane === null ? "hover:border-ink/25" : "relative rounded-bl-none"} ${tone === "event" ? "border-l-[3px] border-ink/12 pl-[14px]" : "border-ink/12 pl-4"} ${lit ? "bg-emerald-400/[0.07]" : "bg-card"} ${dim ? "opacity-50" : ""}`}
+      style={tone === "event" ? { borderLeftColor: laneEdge(lane ?? 0) } : undefined}
+    >
+      {lane !== null ? <HandleTop index={lane} look="card" /> : null}
       {onOpen ? (
         <button type="button" onClick={onOpen} aria-label={`Edit ${title}`} className="flex min-w-0 flex-1 items-center gap-4 text-left">
           {content}

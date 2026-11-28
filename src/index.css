@@ -288,3 +288,37 @@ body {
   border-color: rgb(110 84 40 / 0.28);
   box-shadow: inset 0 -2px 0 rgb(110 84 40 / 0.14), 0 1px 0 rgb(255 255 255 / 0.5);
 }
+
+/* The thin outline round the words of the line for now where it crosses a row (NowLine) */
+.now-halo {
+  text-shadow:
+    1.5px 0 0 var(--now-halo), -1.5px 0 0 var(--now-halo), 0 1.5px 0 var(--now-halo), 0 -1.5px 0 var(--now-halo),
+    1.5px 1.5px 0 var(--now-halo), -1.5px -1.5px 0 var(--now-halo), 1.5px -1.5px 0 var(--now-halo), -1.5px 1.5px 0 var(--now-halo),
+    0 0 3px var(--now-halo);
+}
+
+/* How far rows an event holds sit right of the list's edge (InEvents); 0 outside any */
+:root {
+  --held-inset: 0px;
+}
+
+/* The share of an event's lane colour in its handle's faint band (InEvents) */
+:root {
+  --handle-tint: 22%;
+}
+:root[data-theme="light"] {
+  --handle-tint: 17%;
+}
+
+/* The colours of events holding other rows (InEvents), by lane: green as every event, then violet, pink, amber */
+:root {
+  --lane-0: var(--color-emerald-400);
+  --lane-1: oklch(70.2% 0.183 293.541);
+  --lane-2: oklch(71.8% 0.202 349.761);
+  --lane-3: oklch(82.8% 0.189 84.429);
+}
+:root[data-theme="light"] {
+  --lane-1: oklch(54.1% 0.281 293.009);
+  --lane-2: oklch(59.2% 0.249 0.584);
+  --lane-3: oklch(66.6% 0.179 58.318);
+}

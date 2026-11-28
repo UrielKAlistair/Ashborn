@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { emptyKitchen } from "../../src/shared/kitchen";
-import { eventsOn, nowPlace, upcomingAlarms } from "../../src/shared/schedule";
+import { eventsOn, nowPlace, spanLanes, upcomingAlarms } from "../../src/shared/schedule";
 import type { Alarm, Deadline, Routine, Snapshot, ScheduleEvent } from "../../src/shared/types";
 
 // Which alarms the phone should schedule, from routines and deadlines
@@ -136,4 +136,16 @@ test("the line for now sits below every row that has started, and across an even
   expect(nowPlace(rows, at("12:30"))).toEqual({ row: 3, inside: null });
   expect(nowPlace(rows, at("14:00"))).toEqual({ row: 4, inside: null });
   expect(nowPlace([{ at: at("10:00"), minutes: 60 }], at("10:00"))).toEqual({ row: 0, inside: 0 });
+});
+
+test("rows starting while an event is on sit in its lane; an event with none inside holds no lane", () => {
+  const at = (clock: string) => new Date(`2026-10-19T${clock}:00`);
+  const shape = (rows: { at: Date; minutes?: number }[]) => spanLanes(rows).map((row) => [row.own, row.inside.map((held) => `${held.lane}${held.last ? "." : ""}`)]);
+  // 9 to 12 holds 10:00 (itself 10 to 11, holding 10:30) and 11:00; 12:00 starts as it ends
+  const rows = [{ at: at("09:00"), minutes: 180 }, { at: at("10:00"), minutes: 60 }, { at: at("10:30") }, { at: at("11:00") }, { at: at("12:00"), minutes: 30 }, { at: at("13:00") }];
+  expect(shape(rows)).toEqual([[0, []], [1, ["0"]], [null, ["0", "1."]], [null, ["0."]], [null, []], [null, []]]);
+  // An event alone, or with nothing starting before it ends, holds no lane
+  expect(shape([{ at: at("09:00"), minutes: 60 }, { at: at("10:00") }])).toEqual([[null, []], [null, []]]);
+  // Once a lane's event is over, the next event takes it again
+  expect(shape([{ at: at("09:00"), minutes: 60 }, { at: at("09:30") }, { at: at("11:00"), minutes: 60 }, { at: at("11:30") }])).toEqual([[0, []], [null, ["0."]], [0, []], [null, ["0."]]]);
 });

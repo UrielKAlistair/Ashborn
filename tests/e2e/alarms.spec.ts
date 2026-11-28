@@ -33,7 +33,7 @@ test("alarms", async () => {
   const { error: seedError } = await db.from("alarms").insert([
     { id, label: "Stretch", kind: "plain", time, weekdays: everyDay, at: null },
     { id: later, label: "Dentist", kind: "plain", time: null, weekdays: [], at: laterAt },
-    { id: crypto.randomUUID(), label: "Rang this morning", kind: "plain", time: null, weekdays: [], at: new Date(Date.now() - 60 * 60_000).toISOString() },
+    { id: crypto.randomUUID(), label: "Rang this morning", kind: "plain", time: null, weekdays: [], at: new Date(Math.max(Date.now() - 60 * 60_000, new Date().setHours(0, 0, 0, 0))).toISOString() }, // rung today, even just after midnight
   ]);
   if (seedError) throw seedError;
   const skipOf = async () => (await db.from("alarm_skips").select("skipped").eq("key", `alarm:${id}@${toISODate(soon)}`).maybeSingle()).data?.skipped;

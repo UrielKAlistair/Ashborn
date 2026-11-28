@@ -72,7 +72,7 @@ export function monthGrid(date: ISODate): ISODate[] {
 
 function byWithinDay(a: CalendarEvent, b: CalendarEvent) {
   if (a.date !== b.date) return a.date.localeCompare(b.date);
-  if (a.kind !== b.kind) return a.kind === "deadline" ? -1 : 1;
+  if ((a.kind === "deadline") !== (b.kind === "deadline")) return a.kind === "deadline" ? -1 : 1;
   return (a.time ?? "").localeCompare(b.time ?? "");
 }
 

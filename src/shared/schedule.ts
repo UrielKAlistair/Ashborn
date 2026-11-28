@@ -98,6 +98,26 @@ export function nowPlace(rows: { at: Date; minutes?: number | null }[], now: Dat
   return { row: started, inside: null };
 }
 
+// Which events each row of a day sits inside, by lane. An event with rows starting before it ends holds
+// a lane (`own`) from the row after its own down to the last of them; an event with none holds no lane.
+// An event takes the lane right of every lane its own row is inside, so its row lines up with its lane.
+// Rows are in order of start; `event` is the holding event's row.
+export type SpanRow = { own: number | null; inside: { lane: number; event: number; last: boolean }[] };
+export function spanLanes(rows: { at: Date; minutes?: number | null }[]): SpanRow[] {
+  const spans: SpanRow[] = rows.map(() => ({ own: null, inside: [] }));
+  rows.forEach((row, index) => {
+    if (!row.minutes) return;
+    const ends = row.at.getTime() + row.minutes * 60_000;
+    let last = index;
+    while (last + 1 < rows.length && rows[last + 1].at.getTime() < ends) last++;
+    if (last === index) return;
+    const lane = Math.max(-1, ...spans[index].inside.map((held) => held.lane)) + 1;
+    spans[index].own = lane;
+    for (let inside = index + 1; inside <= last; inside++) spans[inside].inside.push({ lane, event: index, last: inside === last });
+  });
+  return spans;
+}
+
 // The next moment the clock shows `time`: today if it is still ahead, else tomorrow
 export function nextOccurrence(time: string, now = new Date()) {
   const at = atTime(toISODate(now), time);

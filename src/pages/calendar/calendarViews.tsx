@@ -1,12 +1,12 @@
 import { useState, type ReactNode } from "react";
 import { useStepEntrance } from "../../lib/usePageEntrance";
 import { addDays, clockAfter, daysBetween, showTime, week } from "../../shared/dates";
-import { nowPlace } from "../../shared/schedule";
+import { nowPlace, spanLanes } from "../../shared/schedule";
 import type { ISODate } from "../../shared/types";
 import type { Act } from "../home/HomePage";
 import { Tick } from "../home/Tick";
 import { kindLabels } from "../alarmParts";
-import { NowAcross, NowLine } from "../DayRings";
+import { HandleTop, InEvents, NowAcross, NowLine } from "../DayRings";
 import { dayEvents, monthGrid, overdue, weekStart, type CalendarDays, type CalendarEvent } from "./calendarEvents";
 
 /**
@@ -57,12 +57,14 @@ function over(event: CalendarEvent, now: Date) {
   return event.at.getTime() + (event.kind === "event" ? (event.event.minutes ?? 0) : 0) * 60_000 <= now.getTime();
 }
 
-// Where the line for now goes among today's events; the deadlines, which have no time, are above it
+// A day's events as timed rows; the deadlines, which have no time, are first
+function timedRows(events: CalendarEvent[]) {
+  return events.map((event) => (event.kind === "deadline" ? { at: new Date(0) } : { at: event.at, minutes: event.kind === "event" ? event.event.minutes : null }));
+}
+
+// Where the line for now goes among today's events; the deadlines are above it
 function nowAmong(events: CalendarEvent[], now: Date) {
-  return nowPlace(
-    events.map((event) => (event.kind === "deadline" ? { at: new Date(0) } : { at: event.at, minutes: event.kind === "event" ? event.event.minutes : null })),
-    now,
-  );
+  return nowPlace(timedRows(events), now);
 }
 
 function weekTitle(monday: ISODate, today: ISODate) {
@@ -118,6 +120,8 @@ export function WeekColumns({ calendar, today, monday, onWeek, onOpen, onDay, no
 function DayColumn({ date, events, today, now, onOpen, onDay, act }: { date: ISODate; events: CalendarEvent[]; today: ISODate; now: Date; onOpen: (event: CalendarEvent) => void; onDay: (date: ISODate) => void; act: Act }) {
   const offset = daysBetween(today, date);
   const place = offset === 0 ? nowAmong(events, now) : null;
+  const spans = spanLanes(timedRows(events));
+  const past = (event: CalendarEvent) => offset === 0 && over(event, now);
   return (
     <div
       aria-label={dayLabel(date)}
@@ -128,12 +132,14 @@ function DayColumn({ date, events, today, now, onOpen, onDay, act }: { date: ISO
         <span className="font-mono text-[11px] tabular-nums text-muted">{Number(date.slice(8))}</span>
       </button>
       {events.map((event, index) => (
-        <div key={event.id} className="contents">
-          {place?.row === index && place.inside === null ? <NowLine now={now} /> : null}
-          <NowAcross now={now} inside={place?.row === index ? place.inside : null}>
-            <EventCard event={event} today={today} past={offset === 0 && over(event, now)} onOpen={onOpen} act={act} />
-          </NowAcross>
-        </div>
+        <InEvents key={event.id} held={spans[index].inside.map(({ lane, event: holder, last }) => ({ lane, last, dim: past(events[holder]) }))} look="slim" gapPx={6}>
+          <div className={spans[index].inside.length === 0 ? "contents" : "flex flex-col gap-1.5"}>
+            {place?.row === index && place.inside === null ? <NowLine now={now} /> : null}
+            <NowAcross now={now} inside={place?.row === index ? place.inside : null}>
+              <EventCard event={event} lane={spans[index].own} today={today} past={past(event)} onOpen={onOpen} act={act} />
+            </NowAcross>
+          </div>
+        </InEvents>
       ))}
       {place && place.row === events.length && events.length > 0 ? <NowLine now={now} /> : null}
     </div>
@@ -141,7 +147,8 @@ function DayColumn({ date, events, today, now, onOpen, onDay, act }: { date: ISO
 }
 
 // An event in a day's column: its tick or bell and title, then its time and what it is
-function EventCard({ event, today, past, onOpen, act }: { event: CalendarEvent; today: ISODate; past: boolean; onOpen: (event: CalendarEvent) => void; act: Act }) {
+// An event in a `lane` holds cards below it, its edge running on down their column (InEvents)
+function EventCard({ event, lane, today, past, onOpen, act }: { event: CalendarEvent; lane: number | null; today: ISODate; past: boolean; onOpen: (event: CalendarEvent) => void; act: Act }) {
   const off = event.kind === "alarm" && !event.alarm.enabled;
   return (
     // The title takes the column's full width and the mark sits on the detail line. A press anywhere
@@ -150,8 +157,9 @@ function EventCard({ event, today, past, onOpen, act }: { event: CalendarEvent; 
       role="group"
       aria-label={event.title}
       onClick={() => onOpen(event)}
-      className={`cursor-pointer rounded-lg border-l-[3px] bg-ink/[0.035] px-2 py-1.5 hover:bg-ink/[0.06] ${edgeClass(event, today)} ${off || past ? "opacity-50" : ""}`}
+      className={`cursor-pointer rounded-lg border-l-[3px] bg-ink/[0.035] px-2 py-1.5 ${lane === null ? "hover:bg-ink/[0.06]" : "relative rounded-bl-none"} ${edgeClass(event, today)} ${off || past ? "opacity-50" : ""}`}
     >
+      {lane === null ? null : <HandleTop index={lane} look="slim" />}
       <button type="button" aria-label={`Open ${event.title}`} className="block w-full text-left text-[12.5px] leading-snug text-ink/90 [overflow-wrap:anywhere]">
         {event.title}
       </button>
@@ -180,16 +188,20 @@ export function WeekList({ calendar, today, monday, onWeek, onOpen, onDay, now, 
   const renderDay = (date: ISODate) => {
     const events = eventsOn(date, calendar, today);
     const place = date === today ? nowAmong(events, now) : null;
+    const spans = spanLanes(timedRows(events));
+    const past = (event: CalendarEvent) => date < today || (date === today && over(event, now));
     return (
       <div key={date} className={`space-y-2 ${date < today ? "opacity-60" : ""}`}>
         <DayHeader date={date} today={today} onClick={() => onDay(date)} />
         {events.map((event, index) => (
-          <div key={event.id} className="space-y-2">
-            {place?.row === index && place.inside === null ? <NowLine now={now} /> : null}
-            <NowAcross now={now} inside={place?.row === index ? place.inside : null}>
-              <EventRow event={event} today={today} past={date < today || (date === today && over(event, now))} onOpen={onOpen} act={act} />
-            </NowAcross>
-          </div>
+          <InEvents key={event.id} held={spans[index].inside.map(({ lane, event: holder, last }) => ({ lane, last, dim: past(events[holder]) }))} look="flat" gapPx={8}>
+            <div className="space-y-2">
+              {place?.row === index && place.inside === null ? <NowLine now={now} /> : null}
+              <NowAcross now={now} inside={place?.row === index ? place.inside : null}>
+                <EventRow event={event} lane={spans[index].own} today={today} past={past(event)} onOpen={onOpen} act={act} />
+              </NowAcross>
+            </div>
+          </InEvents>
         ))}
         {place && place.row === events.length && events.length > 0 ? <NowLine now={now} /> : null}
         {events.length ? null : <p className="px-1 py-1 font-['Silkscreen'] text-[11px] text-muted">Nothing on today.</p>}
@@ -260,10 +272,16 @@ function DayHeader({ date, today, onClick }: { date: ISODate; today: ISODate; on
 
 // An event as a row across the day: a deadline with its tick, an alarm with its bell, the title, and
 // under it the time and what it is; a tap on the text opens it
-function EventRow({ event, today, past, onOpen, act }: { event: CalendarEvent; today: ISODate; past: boolean; onOpen: (event: CalendarEvent) => void; act: Act }) {
+// An event in a `lane` holds rows below it, its edge running on down their column (InEvents)
+function EventRow({ event, lane, today, past, onOpen, act }: { event: CalendarEvent; lane: number | null; today: ISODate; past: boolean; onOpen: (event: CalendarEvent) => void; act: Act }) {
   const off = event.kind === "alarm" && !event.alarm.enabled;
   return (
-    <div role="group" aria-label={event.title} className={`flex items-center gap-3 rounded-lg border-l-[3px] bg-ink/[0.03] py-2 pr-3 pl-3 hover:bg-ink/[0.06] ${edgeClass(event, today)} ${off || past ? "opacity-50" : ""}`}>
+    <div
+      role="group"
+      aria-label={event.title}
+      className={`flex items-center gap-3 rounded-lg border-l-[3px] bg-ink/[0.03] py-2 pr-3 pl-3 ${lane === null ? "hover:bg-ink/[0.06]" : "relative rounded-bl-none"} ${edgeClass(event, today)} ${off || past ? "opacity-50" : ""}`}
+    >
+      {lane === null ? null : <HandleTop index={lane} look="flat" />}
       {event.kind === "deadline" ? <Tick done={false} onClick={() => void act("completeDeadline", event.id)} /> : <TimeMark event={event} />}
       <button type="button" onClick={() => onOpen(event)} aria-label={`Open ${event.title}`} className="min-h-9 min-w-0 flex-1 text-left">
         <span className="line-clamp-2 text-[13px] leading-snug text-ink/90 [overflow-wrap:anywhere]">{event.title}</span>
