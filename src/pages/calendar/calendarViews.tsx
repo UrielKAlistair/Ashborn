@@ -293,13 +293,15 @@ function EventRow({ event, lane, today, past, onOpen, act }: { event: CalendarEv
 
 // ---- The month ----
 
-// A month's grid, paged; each day a number over a dot per event (up to four). The week in view is
-// banded; a tap on a day picks its week. `large` fills the phone's screen.
+// A month's grid, paged, each page easing in from the side it was paged towards; each day a number over
+// a dot per event (up to four). The week in view is banded; a tap on a day picks its week. `large` fills
+// the phone's screen.
 export function MonthDots({ calendar, today, monday, onWeek, large }: CalendarViewProps & { large?: boolean }) {
   const [month, setMonth] = useState(monday.slice(0, 7));
   const days = monthGrid(`${month}-01`);
   const shift = (by: number) => setMonth(addDays(`${month}-15`, by * 30).slice(0, 7));
   const rows = Array.from({ length: days.length / 7 }, (_, row) => days.slice(row * 7, row * 7 + 7));
+  const pageBox = useStepEntrance(Number(month.replace("-", "")));
 
   return (
     <div className="flex flex-col gap-3">
@@ -319,7 +321,7 @@ export function MonthDots({ calendar, today, monday, onWeek, large }: CalendarVi
           </span>
         ))}
       </div>
-      <div className="flex flex-col gap-0.5">
+      <div ref={pageBox} className="flex flex-col gap-0.5">
         {rows.map((row) => (
           <div key={row[0]} className={`grid grid-cols-7 rounded-lg ${row[0] === monday ? "bg-ember/10 ring-1 ring-ember/30" : ""}`}>
             {row.map((date) => {
