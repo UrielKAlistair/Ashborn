@@ -13,7 +13,9 @@ const QUIET_ROWS = 3;
 // The quests nothing has touched for a while, at the top of Today, each asking what's up: show it on
 // the graph to act on it, change its priority, or shelve it. Acting on it inside takes it off the
 // list; a priority changed keeps it here only while it is still past its threshold.
-export function GoneQuiet({ quiet, act }: { quiet: QuietQuest[]; act: Act }) {
+export function GoneQuiet({ quiet, act, folded }: { quiet: QuietQuest[]; act: Act; folded: boolean }) {
+  // Folded to one line until opened (trial B and C)
+  const [opened, setOpened] = useState(false);
   const [showAll, setShowAllState] = useState(() => Boolean(readStored<boolean>(showAllStorageKey, false)));
   const setShowAll = (show: boolean) => {
     setShowAllState(show);
@@ -21,6 +23,20 @@ export function GoneQuiet({ quiet, act }: { quiet: QuietQuest[]; act: Act }) {
   };
   const oneTap = useOneTap();
   if (quiet.length === 0) return null;
+  if (folded && !opened)
+    return (
+      <button
+        type="button"
+        onClick={() => setOpened(true)}
+        className="flex w-full items-baseline gap-2 rounded-xl border border-ember/35 bg-card px-4 py-2 text-left hover:bg-ink/[0.04] pointer-coarse:min-h-10"
+      >
+        <span className="caps shrink-0 font-display text-[11px] font-bold text-ember">
+          Gone quiet <span className="font-mono tabular-nums">{quiet.length}</span>
+        </span>
+        <span className="min-w-0 flex-1 truncate text-[12px] text-muted">{quiet.map(({ quest }) => quest.title).join(", ")}</span>
+        <span aria-hidden className="text-muted">›</span>
+      </button>
+    );
   const rows = showAll ? quiet : quiet.slice(0, QUIET_ROWS);
   return (
     <section aria-label="Gone quiet" className="rounded-xl border border-ember/35 bg-card px-2 py-2.5">
@@ -28,6 +44,12 @@ export function GoneQuiet({ quiet, act }: { quiet: QuietQuest[]; act: Act }) {
         <p className="caps font-display text-[11px] font-bold text-ember">
           Gone quiet <span className="font-mono tabular-nums">{quiet.length}</span>
         </p>
+        <span className="flex-1" />
+        {folded ? (
+          <button type="button" onClick={() => setOpened(false)} className="mr-2 text-[11.5px] text-muted hover:text-ink/85 pointer-coarse:min-h-8">
+            Fold
+          </button>
+        ) : null}
         {quiet.length > QUIET_ROWS ? (
           <button type="button" onClick={() => setShowAll(!showAll)} className="text-[11.5px] text-muted hover:text-ink/85 pointer-coarse:min-h-8">
             {showAll ? "Show fewer" : `Show all ${quiet.length}`}

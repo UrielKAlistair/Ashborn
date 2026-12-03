@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { setTheme, themeNames, themes, useTheme } from "../lib/useTheme";
+import { TodoTrialSwitch } from "./TodoTrialSwitch";
 import { HexTile } from "./HexTile";
 import { MoonIcon, SunIcon } from "./icons";
 import { desktopSections, lastScreen, rememberScreen, screenAt, sectionAt, type Section } from "./sections";
@@ -102,6 +103,7 @@ export function Navbar({
         })}
       </div>
 
+      <TodoTrialSwitch className="mb-2" />
       <button
         type="button"
         onClick={() => setTheme(next)}

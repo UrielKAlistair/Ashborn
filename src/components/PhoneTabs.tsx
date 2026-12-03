@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { TodoTrialSwitch } from "./TodoTrialSwitch";
 import { HexTile } from "./HexTile";
 import { lastScreen, phoneSections, rememberScreen, screenAt, sectionAt, type Section } from "./sections";
 
@@ -25,6 +26,7 @@ export function PhoneTabs({ currentPath, onNavigate }: { currentPath: string; on
   return (
     <nav className="relative z-10 flex shrink-0 justify-center gap-1 border-t border-ink/8 bg-panel px-6 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] short:gap-4 short:pt-1 short:pb-[max(0.25rem,env(safe-area-inset-bottom))]">
       {openSection ? <div className="fixed inset-0 z-40" onClick={() => setOpenSection(null)} /> : null}
+      <TodoTrialSwitch className="absolute top-2 left-1.5 h-7 w-7 text-[12px]" />
 
       {phoneSections.map((section) => {
         const isActive = section === currentSection;

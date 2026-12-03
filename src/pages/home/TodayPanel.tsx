@@ -14,6 +14,8 @@ import { NodePicker } from "./nodePickers";
 import { FocusCard } from "./FocusCard";
 import { goneQuiet } from "../../shared/goneQuiet";
 import { GoneQuiet } from "./GoneQuiet";
+import { useTodoOption } from "../../lib/todoTrial";
+import { DoneThisWeek } from "./DoneThisWeek";
 import { useOneTap } from "./oneTap";
 import { Folding, useLeaving } from "./leaving";
 import { Tick } from "./Tick";
@@ -56,6 +58,9 @@ export function TodayPanel({ snapshot, model, act }: TodayPanelProps) {
     return { priorities, todo, quiet, unprioritised };
   }, [model, snapshot, date]);
   const todoCount = todo.reduce((count, { steps }) => count + steps.length, 0);
+  const option = useTodoOption();
+  const nowFirst = option !== "B";
+  const folded = option !== "A";
 
 
 
@@ -68,9 +73,9 @@ export function TodayPanel({ snapshot, model, act }: TodayPanelProps) {
         </span>
       </div>
 
-      <GoneQuiet quiet={quiet} act={act} />
+      {nowFirst ? null : <GoneQuiet quiet={quiet} act={act} folded={folded} />}
 
-      <Deadlines snapshot={snapshot} model={model} act={act} date={date} />
+      {nowFirst ? null : <Deadlines snapshot={snapshot} model={model} act={act} date={date} folded={folded} />}
 
       <FocusCard
         steps={todo.flatMap(({ steps }) => steps)}
@@ -88,16 +93,22 @@ export function TodayPanel({ snapshot, model, act }: TodayPanelProps) {
         }
       />
 
+      {nowFirst ? <GoneQuiet quiet={quiet} act={act} folded={folded} /> : null}
+
+      {nowFirst ? <Deadlines snapshot={snapshot} model={model} act={act} date={date} folded={folded} /> : null}
+
       {unprioritised.length > 0 ? <Unprioritised steps={unprioritised} model={model} act={act} priorities={priorities} openAtFirst={todoCount === 0} /> : null}
 
       <Routines snapshot={snapshot} act={act} date={date} weekday={weekday} />
+
+      <DoneThisWeek snapshot={snapshot} model={model} date={date} />
     </section>
   );
 }
 
 // Open deadlines, overdue or due within DEADLINE_HORIZON_DAYS, soonest first, each with how far off
 // it is and the quest it belongs with
-function Deadlines({ snapshot, model, act, date }: { snapshot: Snapshot; model: GraphModel; act: Act; date: ISODate }) {
+function Deadlines({ snapshot, model, act, date, folded }: { snapshot: Snapshot; model: GraphModel; act: Act; date: ISODate; folded: boolean }) {
   // The deadline whose title was clicked, edited in a pop-over on its row
   const [editingId, setEditingId] = useState<string | null>(null);
   // Soonest first: one added or moved since the last read sits at the end of the list as held
@@ -111,7 +122,7 @@ function Deadlines({ snapshot, model, act, date }: { snapshot: Snapshot; model: 
   return (
     <Section title="Deadlines" action={<DeadlineForm act={act} model={model} />}>
       {rows.length === 0 ? (
-        <Empty>Nothing due in the next {DEADLINE_HORIZON_DAYS} days.</Empty>
+        folded ? null : <Empty>Nothing due in the next {DEADLINE_HORIZON_DAYS} days.</Empty>
       ) : (
         rows.map((row) => {
           const leaving = "leaving" in row;
