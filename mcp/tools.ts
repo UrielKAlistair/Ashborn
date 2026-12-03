@@ -13,15 +13,15 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
-import { createApi, readKitchen } from "../src/lib/api";
+import { createApi, must, readKitchen, toAlarm, type AlarmRow } from "../src/lib/api";
 import { buildGraphModel, isDone, isFinished, questOf, statKeys, trainedStats, type GraphModel } from "../src/shared/graphModel";
-import { addDays, atTime, clockAfter, clockOf, currentTimeZone, daysBetween, minutesFrom, today, toISODate, week, weekdayOf } from "../src/shared/dates";
+import { addDays, atTime, clockAfter, clockOf, currentTimeZone, daysBetween, minutesFrom, startOfDay, today, toISODate, week, weekdayOf } from "../src/shared/dates";
 import { DEFAULT_REMINDER, fromBase, mealDeductions, sameKind, sameName, shownMeal, toBase } from "../src/shared/kitchen";
 import { nodeLevel } from "../src/shared/progression";
-import { byTime, movedLabel, nextOccurrence } from "../src/shared/schedule";
+import { byTime, eventsOn, movedLabel, nextOccurrence, upcomingAlarms, type AlarmInstance, type DayEvent } from "../src/shared/schedule";
 import { derivePriorities, needsFirstStep, prioritisedSteps, type Priorities } from "../src/shared/priority";
 import { goneQuiet } from "../src/shared/goneQuiet";
-import { EVENT_DETAILS_MAX, mealDaysAhead, mealDaysBack, mealSlots, stockUnits, type Alarm, type AlarmPatch, type EventPatch, type ScheduleEvent, type AshbornApi, type Delta, type GraphNode, type Kitchen, type Priority, type Recipe, type DeadlinePatch, type RoutinePatch, type Snapshot, type StockItem, type StockUnit } from "../src/shared/types";
+import { EVENT_DETAILS_MAX, mealDaysAhead, mealDaysBack, mealSlots, stockUnits, type Alarm, type AlarmPatch, type EventPatch, type ScheduleEvent, type AshbornApi, type Delta, type GraphNode, type ISODate, type Kitchen, type Priority, type Recipe, type DeadlinePatch, type RoutinePatch, type Snapshot, type StockItem, type StockUnit } from "../src/shared/types";
 
 // Bounds on what one call may carry, generous for a plan or a week of meals, so a call can't ask for
 // unbounded work: ids and refs, titles and short texts, a recipe's method, and any list
@@ -30,6 +30,8 @@ const TITLE_MAX = 300;
 const DESCRIPTION_MAX = 4000; // as the database allows
 const BODY_MAX = 20_000;
 const LIST_MAX = 300;
+const AGENDA_DAYS = 7; // agenda's range when none is given
+const AGENDA_MAX_DAYS = 62; // the longest range one agenda call reads
 
 // Ends every reply that sets something to ring (run adds the full stop): how soon the phone learns of it
 const RINGS_ON_PHONE =
@@ -135,6 +137,40 @@ export function registerTools(server: McpServer, db: SupabaseClient, blocked: ()
       const snapshot = await api.getSnapshot();
       if (quest_id && !snapshot.nodes.some((node) => node.id === quest_id && node.parentId === null)) return failure(`${quest_id} is not a quest; give a quest's id, or none for everything.`);
       return text(describe(snapshot, quest_id));
+    },
+  );
+
+  // The snapshot with the one-off alarms, skipped rings and routine ticks of `first` to `last` read in
+  // full: the snapshot holds them only from a day back
+  const scheduleFor = async (first: ISODate, last: ISODate): Promise<Snapshot> => {
+    const [snapshot, oneOffs, skips, checks] = await Promise.all([
+      api.getSnapshot(),
+      db.from("alarms").select().gte("at", startOfDay(first).toISOString()).lt("at", startOfDay(addDays(last, 1)).toISOString()),
+      db.from("alarm_skips").select("key, date").eq("skipped", true).gte("date", first).lte("date", last),
+      db.from("routine_checks").select("routine_id, date").eq("checked", true).gte("date", first).lte("date", last),
+    ]);
+    const held = new Set(snapshot.alarms.map((alarm) => alarm.id));
+    return {
+      ...snapshot,
+      alarms: [...snapshot.alarms, ...(must(oneOffs) as AlarmRow[]).map(toAlarm).filter((alarm) => !held.has(alarm.id))],
+      skippedAlarms: (must(skips) as { key: string; date: string }[]).map((row) => ({ key: row.key, date: row.date })),
+      routineChecks: (must(checks) as { routine_id: string; date: string }[]).map((row) => ({ routineId: row.routine_id, date: row.date })),
+    };
+  };
+
+  register(
+    "agenda",
+    {
+      description: `Lists the user's schedule day by day from \`from\` to \`to\` (both included; by default today and the next ${AGENDA_DAYS - 1} days; at most ${AGENDA_MAX_DAYS} days): the events, and every ring the phone sets (alarms, timed routines not ticked that day, deadlines with an alarm, meal reminders), in time order, then the rings skipped. Ids in brackets are what the other tools take. A past day shows what was set to ring, not what rang. Use it for any question about a date, as overview lists one-off alarms and events for today and tomorrow only.`,
+      inputSchema: { from: date.optional(), to: date.optional() },
+    },
+    async ({ from, to }) => {
+      const first = from ?? today();
+      const last = to ?? addDays(first, AGENDA_DAYS - 1);
+      const days = daysBetween(first, last) + 1;
+      if (days < 1) return failure("`to` is before `from`.");
+      if (days > AGENDA_MAX_DAYS) return failure(`At most ${AGENDA_MAX_DAYS} days at once.`);
+      return text(describeAgenda(await scheduleFor(first, last), first, days));
     },
   );
 
@@ -283,15 +319,27 @@ export function registerTools(server: McpServer, db: SupabaseClient, blocked: ()
   register(
     "move",
     {
-      description: "Moves a step (with its own steps) into another node, or makes it a quest with parent_id null. Its links are removed, since links only join steps in the same box, and it is placed afresh in its new box.",
+      description: "Moves a step (with its own steps) into another node, or makes it a quest with parent_id null. Its links are removed, since links only join steps in the same box, and it is placed afresh in its new box. The reply names the links removed: when moving linked steps into the same box one by one, link them again there.",
       inputSchema: { id, parent_id: z.string().max(ID_MAX).nullable() },
     },
-    async ({ id, parent_id }) => run([() => api.moveNode(id, parent_id)], "Moved"),
+    async ({ id, parent_id }) => {
+      let removed: { from: string; to: string }[];
+      try {
+        removed = (await api.moveNode(id, parent_id)).removedEdges ?? [];
+      } catch (error) {
+        return failure((error as Error).message);
+      }
+      if (!removed.length) return text("Moved.");
+      const ends = [...new Set(removed.flatMap((edge) => [edge.from, edge.to]))];
+      const titles = new Map(((await db.from("graph_nodes").select("id, title").in("id", ends)).data ?? []).map((row: { id: string; title: string }) => [row.id, row.title]));
+      const name = (nodeId: string) => `${titles.get(nodeId) ?? "a step"} [${nodeId}]`;
+      return text(`Moved. Links removed: ${removed.map((edge) => `${name(edge.from)} before ${name(edge.to)}`).join("; ")}.`);
+    },
   );
 
   register(
     "delete",
-    { description: "Deletes a quest or step together with every step inside it. Cannot be undone. Deadlines, alarms and routines have their own delete tools.", inputSchema: { id } },
+    { description: "Deletes a quest or step together with every step inside it, their links and the progress logged on them. Cannot be undone. Unless the user said to delete it, complete finished work and shelve paused work instead. Deadlines, alarms and routines have their own delete tools.", inputSchema: { id } },
     async ({ id }) => {
       const { data } = await db.from("graph_nodes").select("id").eq("id", id).maybeSingle();
       if (!data) return failure(`No quest or step ${id}. Deadlines, alarms and routines have their own delete tools.`);
@@ -584,7 +632,7 @@ export function registerTools(server: McpServer, db: SupabaseClient, blocked: ()
     "call_user",
     {
       description:
-        "Calls the user's phone: a ring at once, about 24 seconds long (Ashborn's call tune, or the phone's ringtone in a build without one), that obeys the phone's silent mode. If unanswered it leaves a \"Missed call from Claude\" notification showing `message`. Use only when work is blocked on the user (see the ring-user skill). Delete the call with delete_alarm once the user has answered.",
+        "Calls the user's phone: a ring at once, about 24 seconds long (Ashborn's call tune, or the phone's ringtone in a build without one), that obeys the phone's silent mode. If unanswered it leaves a \"Missed call from Claude\" notification showing `message`. Use only when work is blocked on the user (see the ring-user skill).",
       inputSchema: {
         message: z.string().trim().min(1).max(TITLE_MAX).describe("Who is calling and what is needed, readable on the lock screen"),
       },
@@ -1086,7 +1134,7 @@ function describe(snapshot: Snapshot, questId?: string) {
   const shown = quests.filter((quest) => inView(quest) && !folds(quest.id));
   const archived = quests.filter((quest) => !inView(quest) && model.finishedAt.has(quest.id));
   const shelved = quests.filter((quest) => !inView(quest) && !model.finishedAt.has(quest.id));
-  const lines: string[] = [];
+  const lines: string[] = [`Today is ${weekdayOf(today())} ${today()}, ${clockOf(new Date())} in ${currentTimeZone() ?? "the device's time zone"}.`, ""];
 
   const shownIds = new Set(shown.map((quest) => quest.id));
   const ready = snapshot.nodes.filter((node) => (node.parentId || needsFirstStep(model, node)) && model.ready.has(node.id) && shownIds.has(questOf(model.byId, node).id));
@@ -1131,7 +1179,12 @@ function describe(snapshot: Snapshot, questId?: string) {
       return source ? `${"title" in source ? source.title : source.label || "Alarm"} [${ringId}]` : key;
     };
     const skips = snapshot.skippedAlarms.filter((skip) => skip.date >= today()).sort((a, b) => a.date.localeCompare(b.date));
-    const rings = snapshot.alarms.filter((alarm) => !alarm.eventId);
+    // Repeating ones, and one-offs of today and tomorrow; the rest are agenda's
+    const tomorrow = addDays(today(), 1);
+    const near = (at: string | null) => !at || (toISODate(new Date(at)) >= today() && toISODate(new Date(at)) <= tomorrow);
+    const rings = snapshot.alarms.filter((alarm) => !alarm.eventId && near(alarm.at));
+    const events = snapshot.events.filter((event) => near(event.at));
+    const later = [...snapshot.alarms.filter((alarm) => !alarm.eventId), ...snapshot.events].filter((row) => row.at && toISODate(new Date(row.at)) > tomorrow).length;
     lines.push(
       "Routines (today's tick shown for those due today):",
       ...(snapshot.routines.length
@@ -1144,11 +1197,12 @@ function describe(snapshot: Snapshot, questId?: string) {
       "Skipped rings ahead (restore_ring undoes one):",
       ...(skips.length ? skips.map((skip) => `- ${skip.date} ${titleOf(skip.key)}`) : ["- none"]),
       "",
-      "Alarms:",
+      "Alarms (repeating, and one-offs today and tomorrow):",
       ...(rings.length ? rings.map(describeAlarm) : ["- none"]),
       "",
-      "Events (change with update_event):",
-      ...(snapshot.events.length ? snapshot.events.map((event) => describeEvent(event, snapshot.alarms)) : ["- none"]),
+      "Events (repeating, and one-offs today and tomorrow; change with update_event):",
+      ...(events.length ? events.map((event) => describeEvent(event, snapshot.alarms)) : ["- none"]),
+      `Other days: agenda lists any range${later ? ` (${later} one-off ${later === 1 ? "alarm or event" : "alarms and events"} after tomorrow)` : ""}.`,
       "",
       "Open deadlines:",
       ...(snapshot.deadlines.length ? snapshot.deadlines.map(describeDeadline) : ["- none"]),
@@ -1159,6 +1213,56 @@ function describe(snapshot: Snapshot, questId?: string) {
   }
 
   return lines.join("\n");
+}
+
+// The schedule of `days` days from `first`, as agenda shows it: each day's events and rings in time
+// order (an event's start ring shown with its event), then the day's skipped rings
+function describeAgenda(snapshot: Snapshot, first: ISODate, days: number) {
+  // From a moment before the first day, since upcomingAlarms keeps only rings after `from`
+  const rings = upcomingAlarms(snapshot, new Date(startOfDay(first).getTime() - 1), days + 1);
+  const eventRings = new Set(snapshot.alarms.filter((alarm) => alarm.eventId).map((alarm) => alarm.id));
+  const lines: string[] = [];
+  for (let offset = 0; offset < days; offset++) {
+    const day = addDays(first, offset);
+    const rows = [
+      ...eventsOn(snapshot, day).map((row) => ({ at: row.at, line: describeEventOn(row, snapshot.alarms) })),
+      ...rings.filter((ring) => toISODate(ring.at) === day && !eventRings.has(ringSource(ring.key).id)).map((ring) => ({ at: ring.at, line: describeRing(ring) })),
+    ].sort((a, b) => a.at.getTime() - b.at.getTime());
+    const skipped = snapshot.skippedAlarms.filter((skip) => skip.date === day);
+    lines.push(`${weekdayOf(day)} ${day}${day === today() ? " (today)" : ""}:`, ...(rows.length ? rows.map((row) => row.line) : ["- nothing"]));
+    lines.push(...skipped.map((skip) => `- skipped: ${skippedTitle(snapshot, skip.key)}`), "");
+  }
+  return lines.join("\n").trimEnd();
+}
+
+// Where a ring comes from, read from its key (upcomingAlarms): alarm, routine, deadline or meal, and that row's id
+function ringSource(key: string) {
+  const [, kind = "", id = ""] = /^(\w+):([^@]+)@/.exec(key) ?? [];
+  return { kind, id };
+}
+
+// A skipped ring as the agenda names it: its routine or alarm and that row's id (restore_ring takes it)
+function skippedTitle(snapshot: Snapshot, key: string) {
+  const { kind, id } = ringSource(key);
+  const routine = kind === "routine" ? snapshot.routines.find((row) => row.id === id) : undefined;
+  const alarm = kind === "alarm" ? snapshot.alarms.find((row) => row.id === id) : undefined;
+  return routine ? `${routine.title} [${id}]` : alarm ? `${alarm.label || "Alarm"} [${id}]` : key;
+}
+
+// A ring in the agenda: its time, title, the id of the alarm, routine or deadline it comes from, and how it stops
+function describeRing(ring: AlarmInstance) {
+  const { kind, id } = ringSource(ring.key);
+  const source = kind === "alarm" || kind === "routine" || kind === "deadline" ? ` [${id}]` : "";
+  return `- ${clockOf(ring.at)} ring: ${ring.title}${source}${ring.kind !== "plain" ? ` (${ring.kind})` : ""}`;
+}
+
+// An event on one day in the agenda: start and end, title and id, whether it rings at its start, then its details
+function describeEventOn(row: DayEvent, alarms: Alarm[]) {
+  const end = row.minutes ? `–${clockOf(new Date(row.at.getTime() + row.minutes * 60_000))}` : "";
+  const alarm = alarms.find((candidate) => candidate.eventId === row.event.id);
+  const rings = row.event.rings ? `rings at its start: ${row.event.rings}${alarm ? ` [alarm ${alarm.id}]` : ""}` : "doesn't ring";
+  const details = row.event.details ? `\n${row.event.details.replace(/^/gm, "    ")}` : "";
+  return `- ${clockOf(row.at)}${end} event: ${row.title} [${row.event.id}] (${rings})${details}`;
 }
 
 // Where a covered node's priority comes from: set on it, or a chain it is in

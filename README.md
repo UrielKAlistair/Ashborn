@@ -37,7 +37,7 @@ It runs on the desktop (Electron) and on Android, and every change shows up live
 
 ## Ask your agent
 
-The agent reads and edits the same data as the app, through 48 tools, signed in as you.
+The agent reads and edits the same data as the app, through 43 tools, signed in as you.
 
 **Planning.** Talk a goal through with your agent first, for as long as it takes. Once you have
 agreed the steps, say "add those", and they go onto the to-do graph in one call, with their order

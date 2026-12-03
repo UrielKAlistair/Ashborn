@@ -112,7 +112,7 @@ sound, which only stops.
 
 ### Agents as users
 
-The MCP server exposes 48 tools over the same API the app uses, signed in as the user, so the
+The MCP server exposes 43 tools over the same API the app uses, signed in as the user, so the
 database's row-level security bounds the agent exactly as it bounds the app. An agent can lay out a
 whole nested plan with links in one call (`add_plan`), set priorities, add deadlines and alarms, and
 ring the user's phone. Its changes show up live in every open app.

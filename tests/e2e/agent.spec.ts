@@ -65,8 +65,8 @@ test("agent tools", async () => {
     expect(body).toContain("# Deep Learning");
     expect(body).toContain("- [ ] Kernel trick");
     expect(body).toMatch(/Kernel trick \[[^\]]+\] \(after: PCA from scratch\)/);
-    expect(body.split("\n\n")[1]).toContain("PCA from scratch");
-    expect(body.split("\n\n")[1]).not.toContain("Kernel trick");
+    expect(body.split("\n\n")[2]).toContain("PCA from scratch");
+    expect(body.split("\n\n")[2]).not.toContain("Kernel trick");
   });
 
   await test.step("a description is set, shown quoted under its step, and cleared", async () => {
@@ -113,7 +113,8 @@ test("agent tools", async () => {
     const late = await call("add_deadline", { title: "Too late", due_date: "2020-01-01", alarm_time: "09:00" });
     expect(late.ok).toBe(false);
     expect(late.body).toContain("has passed");
-    expect((await call("move", { id: id("svm"), parent_id: id("kpca") })).ok).toBe(true);
+    // The reply names the links the move removed, so they can be made again where they still fit
+    expect((await call("move", { id: id("svm"), parent_id: id("kpca") })).body).toBe(`Moved. Links removed: Kernel PCA [${id("kpca")}] before Support vector machines [${id("svm")}].`);
 
     const { body } = await call("overview", { quest_id: id("dl") });
     expect(body).toMatch(/trains INT 0\.2, CHR 0\.1$/m); // a zero weight is not stored
@@ -137,7 +138,7 @@ test("agent tools", async () => {
     const soon = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
     expect((await call("add_deadline", { title: "Soon", due_date: soon, node_id: id("kernel") })).ok).toBe(true);
     let { body } = await call("overview");
-    expect(body.split("\n\n")[0]).not.toContain("Kernel trick");
+    expect(body.split("\n\n")[1]).not.toContain("Kernel trick");
     expect(body).toContain(", linked to Kernel trick: due");
     expect((await call("overview", { quest_id: id("dl") })).body).toMatch(/^Deadlines linked to this quest:\n- Soon \[/m);
     const deadlineId = /- Soon \[([^\]]+)\]/.exec(body)![1];
@@ -160,11 +161,11 @@ test("agent tools", async () => {
     expect((await call("shelve", { ids: [id("kpca")] })).ok).toBe(true);
     let { body } = await call("overview", { quest_id: id("dl") });
     expect(body).toMatch(/Kernel PCA \[[^\]]+\] \(shelved\)/);
-    expect(body.split("\n\n")[1]).not.toContain("Kernel trick");
+    expect(body.split("\n\n")[2]).not.toContain("Kernel trick");
     expect((await call("unshelve", { ids: [id("kpca")] })).ok).toBe(true);
     ({ body } = await call("overview", { quest_id: id("dl") }));
     expect(body).not.toContain("(shelved)");
-    expect(body.split("\n\n")[1]).toContain("Kernel trick");
+    expect(body.split("\n\n")[2]).toContain("Kernel trick");
   });
 
   await test.step("finished before today: a box is one line, a quest moves to Completed, and asking for it shows it whole", async () => {
@@ -205,14 +206,20 @@ test("agent tools", async () => {
     expect((await call("add_alarm", { label: "Bad", weekdays: ["Mon"] })).ok).toBe(false);
     expect((await call("add_alarm", { label: "Past", time: "16:00", date: "2020-01-01" })).ok).toBe(false);
     expect((await call("add_alarm", { label: "Dentist", time: "16:00", date: "2099-11-05" })).ok).toBe(true);
-    let { body } = await call("overview");
+    const { body } = await call("overview");
+    expect(body).toMatch(/^Today is (Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{4}-\d{2}-\d{2}, \d{2}:\d{2} in /);
     expect(body).toMatch(/\[on\] once at .* Nap \[/);
     expect(body).toMatch(/\[on\] 06:00 on Mon Wed Wake \[[^\]]+\] \(situps\)/);
-    expect(body).toMatch(/\[on\] once at .*2099.* Dentist \[/);
-    const dentist = /Dentist \[([^\]]+)\]/.exec(body)![1];
-    expect((await call("delete_alarm", { id: dentist })).ok).toBe(true);
-    ({ body } = await call("overview"));
+    // A one-off further off than tomorrow is agenda's, and counted in the overview
     expect(body).not.toContain("Dentist");
+    expect(body).toContain("Other days: agenda lists any range (1 one-off alarm or event after tomorrow).");
+    let agenda = (await call("agenda", { from: "2099-11-05", to: "2099-11-05" })).body;
+    expect(agenda).toBe(`Thu 2099-11-05:\n- 16:00 ring: Dentist [${/Dentist \[([^\]]+)\]/.exec(agenda)![1]}]`);
+    expect((await call("delete_alarm", { id: /Dentist \[([^\]]+)\]/.exec(agenda)![1] })).ok).toBe(true);
+    agenda = (await call("agenda", { from: "2099-11-05", to: "2099-11-05" })).body;
+    expect(agenda).toBe("Thu 2099-11-05:\n- nothing");
+    expect((await call("agenda", { from: "2099-11-05", to: "2099-11-04" })).body).toBe("`to` is before `from`.");
+    expect((await call("agenda", { from: "2099-01-01", to: "2099-03-04" })).body).toBe("At most 62 days at once.");
   });
 
   await test.step("alarms are edited in place; events are set with details, listed apart, edited, and ring at their start only through their own alarm", async () => {
@@ -226,23 +233,30 @@ test("agent tools", async () => {
     ({ body } = await call("overview"));
     expect(body).toMatch(/\[on\] 06:30 on Tue Wake \[[^\]]+\] \(situps\)/);
     const events = body.slice(body.indexOf("Events"));
-    expect(events).toMatch(/once at .*2099.* Aptitude test \[[^\]]+\] \(120 min, doesn't ring\)\n    Hall B\n    for Acme/);
+    expect(events).not.toContain("Aptitude test");
+    const day = (await call("agenda", { from: "2099-11-05", to: "2099-11-05" })).body;
+    expect(day).toMatch(/^- 11:00–13:00 event: Aptitude test \[[^\]]+\] \(doesn't ring\)\n    Hall B\n    for Acme$/m);
+    const aptitude = /Aptitude test \[([^\]]+)\]/.exec(day)![1];
     const lecture = /Lecture \[([^\]]+)\]/.exec(events)![1];
     // The lecture's start alarm is derived from the event: it rings on the phone, and is changed only through the event
     const start = /rings at its start: walk \[alarm ([^\]]+)\]/.exec(events)![1];
     expect((await db.from("alarms").select("label, kind, time, weekdays, event_id").eq("id", start).single()).data).toEqual({ label: "Lecture", kind: "walk", time: "09:00:00", weekdays: ["Tue"], event_id: lecture });
-    expect(body.slice(body.indexOf("Alarms:"), body.indexOf("Events"))).not.toContain("Lecture");
+    expect(body.slice(body.indexOf("Alarms ("), body.indexOf("Events"))).not.toContain("Lecture");
     expect((await call("update_alarm", { id: start, time: "10:00" })).ok).toBe(false);
     expect((await call("delete_alarm", { id: start })).ok).toBe(false);
     expect((await call("update_event", { id: lecture, end: "10:30", time: "08:30" })).ok).toBe(true);
     expect((await db.from("alarms").select("time").eq("id", start).single()).data).toEqual({ time: "08:30:00" });
     expect((await call("skip_ring", { id: start, date: "2099-11-03" })).ok).toBe(true);
+    // The event shows on its day with its start ring; the ring isn't listed again, and its skip is
+    expect((await call("agenda", { from: "2099-11-03", to: "2099-11-03" })).body).toBe(
+      `Tue 2099-11-03:\n- 06:30 ring: Wake [${wake}] (situps)\n- 08:30–10:30 event: Lecture [${lecture}] (rings at its start: walk [alarm ${start}])\n- skipped: Lecture [${start}]`,
+    );
     expect((await call("restore_ring", { id: start, date: "2099-11-03" })).ok).toBe(true);
     expect((await call("update_event", { id: lecture, rings: null })).ok).toBe(true);
     expect((await db.from("alarms").select("id").eq("event_id", lecture)).data).toEqual([]);
     ({ body } = await call("overview"));
     expect(body).toMatch(/08:30 on Tue Lecture \[[^\]]+\] \(120 min, doesn't ring\)/);
-    for (const id of [lecture, /Aptitude test \[([^\]]+)\]/.exec(body)![1]]) expect((await call("delete_event", { id })).ok).toBe(true);
+    for (const id of [lecture, aptitude]) expect((await call("delete_event", { id })).ok).toBe(true);
   });
 
   await test.step("a routine's ring is skipped or moved on one date only, restored, and the routine edited keeping its ticks", async () => {

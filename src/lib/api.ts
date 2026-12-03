@@ -638,7 +638,7 @@ async function allPages<T>(page: (from: number, to: number) => PromiseLike<Resul
 }
 
 // Unwraps a Supabase result, turning its error into a thrown one
-function must<T>(result: Result & { data: T }): NonNullable<T> {
+export function must<T>(result: Result & { data: T }): NonNullable<T> {
   if (result.error) fail(result);
   return result.data as NonNullable<T>;
 }
